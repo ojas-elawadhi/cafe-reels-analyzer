@@ -47,3 +47,28 @@ def test_wrong_name_does_not_win_on_location_alone():
     score, similarity = score_candidate(extraction, wrong)
     assert similarity < 0.5
     assert score < 120
+
+
+def test_google_branch_suffix_matches_exact_caption_address():
+    extraction = ExtractedRestaurant(
+        name="Brown's Bakery",
+        city="Gurugram",
+        area="Sector 50",
+        address_hint="Shop B-05, Nirvana Courtyard",
+        evidence_refs=["caption:0", "audio:0"],
+    )
+    matching = candidate(
+        "nirvana",
+        "Brown's Bakery - Nirvana Courtyard",
+        "Shop No. B-05, Nirvana Courtyard, Sector 50, Gurugram",
+    )
+    other = candidate(
+        "other",
+        "Brown's Bakery",
+        "MG Road, Sector 28, Gurugram",
+    )
+
+    result = resolve_candidates(extraction, [matching, other])
+
+    assert result.status == "exact"
+    assert result.exact_place.place_id == "nirvana"

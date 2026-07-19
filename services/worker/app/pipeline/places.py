@@ -38,6 +38,14 @@ def score_candidate(
     wanted_name = normalize(extraction.name)
     actual_name = normalize(candidate.name)
     similarity = SequenceMatcher(None, wanted_name, actual_name).ratio() if wanted_name else 0
+    wanted_name_tokens = _tokens(extraction.name)
+    actual_name_tokens = _tokens(candidate.name)
+    if wanted_name_tokens:
+        token_coverage = len(wanted_name_tokens & actual_name_tokens) / len(wanted_name_tokens)
+        if token_coverage == 1:
+            similarity = max(similarity, 0.96 if len(wanted_name_tokens) >= 2 else 0.82)
+        elif token_coverage >= 0.8:
+            similarity = max(similarity, 0.86)
     score = 0.0
     if similarity >= 0.94:
         score += 100
