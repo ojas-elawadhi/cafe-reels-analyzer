@@ -1,6 +1,4 @@
-import type { ExpoConfig } from "expo/config";
-
-const config: ExpoConfig = {
+const config = {
   name: "Cafe Reels Analyzer",
   slug: "cafe-reels-analyzer",
   version: "0.1.0",
@@ -8,6 +6,13 @@ const config: ExpoConfig = {
   icon: "./assets/images/icon.png",
   scheme: "cafereels",
   userInterfaceStyle: "light",
+
+  extra: {
+    eas: {
+      projectId: "b26ee5ea-2709-42c9-a1cc-3c5b0c0e7ff6",
+    },
+  },
+
   ios: {
     supportsTablet: true,
     bundleIdentifier: "com.ojase.cafereelsanalyzer",
@@ -23,7 +28,7 @@ const config: ExpoConfig = {
   },
   web: {
     bundler: "metro",
-    output: "static",
+    output: "single",
     favicon: "./assets/images/favicon.png",
   },
   plugins: [
@@ -42,13 +47,15 @@ const config: ExpoConfig = {
     [
       "expo-location",
       {
-        locationWhenInUsePermission: "Cafe Reels uses your location only to show saved places nearby.",
+        locationWhenInUsePermission:
+          "Cafe Reels uses your location only to show saved places nearby.",
       },
     ],
     [
       "react-native-maps",
       {
-        androidGoogleMapsApiKey: process.env.EXPO_PUBLIC_GOOGLE_MAPS_ANDROID_KEY ?? "",
+        androidGoogleMapsApiKey:
+          process.env.EXPO_PUBLIC_GOOGLE_MAPS_ANDROID_KEY ?? "",
       },
     ],
     [
@@ -66,4 +73,4 @@ const config: ExpoConfig = {
   },
 };
 
-export default config;
+module.exports = config;
