@@ -1,15 +1,18 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from difflib import SequenceMatcher
 from typing import Any
 
-from groq import Groq
+from groq import APIError, Groq
 from pydantic import BaseModel, Field
 
 from app.schemas import Dish, EvidenceItem, ExtractedRestaurant
 from app.settings import Settings
+
+logger = logging.getLogger(__name__)
 
 
 class ExtractionEnvelope(BaseModel):
@@ -48,6 +51,16 @@ MAX_CONSOLIDATION_EVIDENCE_ITEM_CHARS = 2000
 
 def _normalized_text(value: str | None) -> str:
     return " ".join(re.findall(r"[a-z0-9]+", (value or "").casefold()))
+
+
+def _provider_status_code(error: BaseException | None) -> int | None:
+    current = error
+    while current is not None:
+        status_code = getattr(current, "status_code", None)
+        if isinstance(status_code, int):
+            return status_code
+        current = current.__cause__
+    return None
 
 
 def _resolve_evidence_reference(
@@ -339,7 +352,8 @@ def _request_restaurant_array(
         None,
     ]
     last_error: Exception | None = None
-    for response_format in response_formats:
+    attempt_errors: list[str] = []
+    for attempt, response_format in enumerate(response_formats, start=1):
         request = dict(base_request)
         if response_format is not None:
             request["response_format"] = response_format
@@ -355,6 +369,16 @@ def _request_restaurant_array(
             return restaurants
         except Exception as exc:
             last_error = exc
+            status_code = _provider_status_code(exc)
+            format_name = response_format and response_format.get("type") or "none"
+            attempt_errors.append(
+                f"attempt={attempt} format={format_name} "
+                f"error={type(exc).__name__} status={status_code} message={str(exc)[:500]}"
+            )
+            provider_failure = isinstance(exc, APIError) and status_code is None
+            if status_code not in {None, 400} or provider_failure:
+                break
+    logger.warning("%s %s", failure_message, " | ".join(attempt_errors))
     raise RuntimeError(failure_message) from last_error
 
 
@@ -424,6 +448,8 @@ def _consolidate_extractions(
 ) -> list[ExtractedRestaurant]:
     if not candidates:
         return []
+    if len(candidates) == 1:
+        return [candidates[0][1]]
     payload = json.dumps(
         {
             "candidate_extractions": [
@@ -468,11 +494,30 @@ def extract_restaurants(
         except Exception as exc:
             errors.append(exc)
     if errors:
-        raise RuntimeError(
-            "One evidence source could not be extracted completely after retrying."
-        ) from errors[0]
+        if not source_candidates:
+            if any(_provider_status_code(error) == 429 for error in errors):
+                raise RuntimeError(
+                    "The AI extraction provider has reached its rate limit. Please try again later."
+                ) from errors[0]
+            raise RuntimeError(
+                "No evidence source could be extracted successfully after retrying."
+            ) from errors[0]
+        logger.warning(
+            "Continuing with %s source candidates after %s evidence batch failures: %s",
+            len(source_candidates),
+            len(errors),
+            " | ".join(f"{type(error).__name__}: {str(error)[:300]}" for error in errors),
+        )
 
-    consolidated = _consolidate_extractions(source_candidates, evidence, client, settings)
+    try:
+        consolidated = _consolidate_extractions(source_candidates, evidence, client, settings)
+    except Exception:
+        logger.exception(
+            "Final cross-source consolidation failed; using deterministic candidate merging."
+        )
+        consolidated = _merge_restaurants(
+            [restaurant for _, restaurant in source_candidates]
+        )
     valid_references = {item.id for item in evidence}
     sanitized: list[ExtractedRestaurant] = []
     for restaurant in _merge_restaurants(consolidated):

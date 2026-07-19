@@ -115,24 +115,6 @@ class Store:
         rows = await self._rest("GET", f"/rest/v1/analysis_jobs?{query}")
         return JobRecord.model_validate(rows[0]) if rows else None
 
-    async def active_job_for_user(self, user_id: str) -> JobRecord | None:
-        if not self.is_live:
-            return next(
-                (
-                    job
-                    for job in self._jobs.values()
-                    if job.user_id == user_id and job.status in {"queued", "processing"}
-                ),
-                None,
-            )
-        rows = await self._rest(
-            "GET",
-            "/rest/v1/analysis_jobs"
-            f"?user_id=eq.{user_id}&status=in.(queued,processing)"
-            "&select=*&order=created_at.desc&limit=1",
-        )
-        return JobRecord.model_validate(rows[0]) if rows else None
-
     async def jobs_today_for_user(self, user_id: str) -> int:
         today = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
         today_filter = today.isoformat().replace("+00:00", "Z")
@@ -163,12 +145,20 @@ class Store:
         )
         return JobRecord.model_validate(rows[0])
 
-    async def save_result(self, job: JobRecord, result: AnalysisResult) -> None:
+    async def save_result(
+        self,
+        job: JobRecord,
+        result: AnalysisResult,
+        *,
+        persist_place_ids: set[str] | None = None,
+    ) -> None:
         final_status = "completed" if result.unresolved_count == 0 else "needs_review"
         saved_places: list[SavedPlace] = []
         for restaurant in result.restaurants:
             place = restaurant.place_resolution.exact_place
             if restaurant.place_resolution.status != "exact" or place is None:
+                continue
+            if not persist_place_ids or place.place_id not in persist_place_ids:
                 continue
             saved_places.append(
                 SavedPlace(

@@ -1,3 +1,6 @@
+const androidGoogleMapsApiKey = process.env.EXPO_PUBLIC_GOOGLE_MAPS_ANDROID_KEY;
+const iosGoogleMapsApiKey = process.env.EXPO_PUBLIC_GOOGLE_MAPS_IOS_KEY;
+
 const config = {
   name: "Cafe Reels Analyzer",
   slug: "cafe-reels-analyzer",
@@ -54,8 +57,8 @@ const config = {
     [
       "react-native-maps",
       {
-        androidGoogleMapsApiKey:
-          process.env.EXPO_PUBLIC_GOOGLE_MAPS_ANDROID_KEY ?? "",
+        ...(androidGoogleMapsApiKey ? { androidGoogleMapsApiKey } : {}),
+        ...(iosGoogleMapsApiKey ? { iosGoogleMapsApiKey } : {}),
       },
     ],
     [

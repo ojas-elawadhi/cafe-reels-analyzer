@@ -4,7 +4,7 @@ import * as Location from "expo-location";
 import { useIncomingShare } from "expo-sharing";
 import { useRouter } from "expo-router";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { LocationReviewCard } from "@/components/location-review-card";
@@ -23,6 +23,7 @@ type ReviewState = {
   query: string;
   candidates: PlaceCandidate[];
   selectedPlaceId?: string;
+  isEditing: boolean;
   isSearching: boolean;
   error?: string;
 };
@@ -50,8 +51,9 @@ export default function HandleShareScreen() {
   const [actionError, setActionError] = useState<string>();
   const [reviews, setReviews] = useState<Record<string, ReviewState>>({});
   const [manualKeys, setManualKeys] = useState<string[]>([]);
+  const [removedKeys, setRemovedKeys] = useState<string[]>([]);
   const [isSaving, setIsSaving] = useState(false);
-  const started = useRef(false);
+  const submittedReel = useRef<string | undefined>(undefined);
   const initializedJob = useRef<string | undefined>(undefined);
   const manualCounter = useRef(0);
 
@@ -64,12 +66,21 @@ export default function HandleShareScreen() {
   }, [sharedPayloads]);
 
   useEffect(() => {
-    if (!reelUrl || started.current) return;
-    started.current = true;
+    if (!reelUrl) {
+      submittedReel.current = undefined;
+      return;
+    }
+    if (submittedReel.current === reelUrl) return;
+    submittedReel.current = reelUrl;
+    clearSharedPayloads();
     submitAnalysis(reelUrl)
       .then((created) => {
+        setError(undefined);
+        setActionError(undefined);
+        setReviews({});
+        setManualKeys([]);
+        setRemovedKeys([]);
         setJob(created);
-        clearSharedPayloads();
       })
       .catch((reason) => setError(reason instanceof Error ? reason.message : "Could not start analysis."));
   }, [clearSharedPayloads, reelUrl]);
@@ -103,17 +114,19 @@ export default function HandleShareScreen() {
     if (!job?.result || initializedJob.current === job.id) return;
     const initial: Record<string, ReviewState> = {};
     job.result.restaurants.forEach((restaurant, index) => {
-      if (restaurant.place_resolution.status === "exact") return;
+      const exactPlace = restaurant.place_resolution.exact_place;
       initial[String(index)] = {
         query: extractionQuery(restaurant),
         candidates: restaurant.place_resolution.candidates,
+        selectedPlaceId: exactPlace?.place_id,
+        isEditing: !exactPlace,
         isSearching: false,
       };
     });
     if (job.result.restaurants.length === 0) {
       manualCounter.current += 1;
       const manualKey = `manual-${manualCounter.current}`;
-      initial[manualKey] = { query: "", candidates: [], isSearching: false };
+      initial[manualKey] = { query: "", candidates: [], isEditing: true, isSearching: false };
       setManualKeys([manualKey]);
     }
     setReviews(initial);
@@ -162,13 +175,18 @@ export default function HandleShareScreen() {
     }
   };
 
+  const leaveAnalysis = () => {
+    clearSharedPayloads();
+    router.replace("/(tabs)");
+  };
+
   const saveSelections = async () => {
     if (!job) return;
     const selectedKeys = Object.entries(reviews)
-      .filter(([, review]) => review.selectedPlaceId)
+      .filter(([key, review]) => !removedKeys.includes(key) && review.selectedPlaceId)
       .map(([key]) => key);
     const selections: PlaceSelection[] = Object.entries(reviews).flatMap(([key, review]) => {
-      if (!review.selectedPlaceId) return [];
+      if (removedKeys.includes(key) || !review.selectedPlaceId) return [];
       return [{
         restaurant_index: key.startsWith("manual-") ? null : Number(key),
         place_id: review.selectedPlaceId,
@@ -186,6 +204,7 @@ export default function HandleShareScreen() {
       ));
       setManualKeys((current) => current.filter((key) => !selectedKeys.includes(key)));
       await queryClient.invalidateQueries({ queryKey: ["places"] });
+      leaveAnalysis();
     } catch (reason) {
       setActionError(reason instanceof Error ? reason.message : "The selected locations could not be saved.");
     } finally {
@@ -197,19 +216,42 @@ export default function HandleShareScreen() {
     manualCounter.current += 1;
     const key = `manual-${manualCounter.current}`;
     setManualKeys((current) => [...current, key]);
-    updateReview(key, { query: "", candidates: [], isSearching: false });
+    updateReview(key, { query: "", candidates: [], isEditing: true, isSearching: false });
+  };
+
+  const removeLocation = (key: string, name: string) => {
+    Alert.alert(
+      "Remove this location?",
+      `${name} will be excluded and will not be saved to your map.`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Remove",
+          style: "destructive",
+          onPress: () => setRemovedKeys((current) => [...new Set([...current, key])]),
+        },
+      ],
+    );
   };
 
   const terminal = job && ["completed", "needs_review", "failed"].includes(job.status);
   const restaurants = job?.result?.restaurants ?? [];
-  const exactCount = restaurants.filter((item) => item.place_resolution.status === "exact").length;
-  const reviewCount = Math.max(0, restaurants.length - exactCount) + manualKeys.length;
-  const selectedCount = Object.values(reviews).filter((review) => review.selectedPlaceId).length;
+  const activeRestaurants = restaurants
+    .map((restaurant, index) => ({ restaurant, restaurantIndex: index }))
+    .filter(({ restaurantIndex }) => !removedKeys.includes(String(restaurantIndex)));
+  const activeManualKeys = manualKeys.filter((key) => !removedKeys.includes(key));
+  const selectedCount = Object.entries(reviews).filter(
+    ([key, review]) => !removedKeys.includes(key) && review.selectedPlaceId,
+  ).length;
+  const reviewCount = Math.max(
+    0,
+    activeRestaurants.length + activeManualKeys.length - selectedCount,
+  );
 
   return (
     <SafeAreaView style={styles.screen}>
       <View style={styles.topbar}>
-        <Pressable onPress={() => router.replace("/(tabs)")} style={styles.close}>
+        <Pressable onPress={leaveAnalysis} style={styles.close}>
           <Ionicons name="close" size={23} color={colors.ink} />
         </Pressable>
         <Text style={styles.brand}>CAFE REELS</Text>
@@ -249,7 +291,7 @@ export default function HandleShareScreen() {
                 <Text style={styles.primaryText}>{isSaving ? "Saving…" : `Save ${selectedCount} selected`}</Text>
               </Pressable>
             ) : (
-              <Pressable onPress={() => router.replace("/(tabs)")} style={styles.primaryButton}>
+              <Pressable onPress={leaveAnalysis} style={styles.primaryButton}>
                 <Text style={styles.primaryText}>Back to my map</Text>
               </Pressable>
             )}
@@ -263,29 +305,31 @@ export default function HandleShareScreen() {
                 <Ionicons name={reviewCount ? "location" : "checkmark-done"} size={26} color={colors.espresso} />
               </View>
               <Text style={styles.reviewEyebrow}>
-                {restaurants.length
-                  ? `${restaurants.length} LOCATION${restaurants.length === 1 ? "" : "S"} DETECTED`
+                {activeRestaurants.length
+                  ? `${activeRestaurants.length} LOCATION${activeRestaurants.length === 1 ? "" : "S"} KEPT`
                   : "MANUAL LOCATION SEARCH"}
               </Text>
               <Text style={styles.resultTitle}>
-                {!restaurants.length
-                  ? "Add the restaurant"
+                {!activeRestaurants.length && !activeManualKeys.length
+                  ? "No locations selected"
                   : reviewCount
                     ? `${reviewCount} need your choice`
-                    : `${exactCount} saved to your map`}
+                    : `${selectedCount} ready to save`}
               </Text>
               <Text style={styles.resultBody}>
-                {!restaurants.length
-                  ? "No reliable restaurant name was found, but you can search and save the exact Google Place yourself."
-                  : reviewCount
-                  ? "We kept every place from the reel. Confirm uncertain branches below; exact matches are already saved."
-                  : "Every detected restaurant was matched to a verified Google Place ID."}
+                Review every detected place before saving. You can edit a matched Google Place,
+                remove a location, or search for a different branch.
               </Text>
               <View style={styles.summaryRow}>
-                <View style={styles.summaryItem}><Text style={styles.summaryValue}>{exactCount}</Text><Text style={styles.summaryLabel}>SAVED</Text></View>
+                <View style={styles.summaryItem}><Text style={styles.summaryValue}>{selectedCount}</Text><Text style={styles.summaryLabel}>READY</Text></View>
                 <View style={styles.summaryDivider} />
                 <View style={styles.summaryItem}><Text style={styles.summaryValue}>{reviewCount}</Text><Text style={styles.summaryLabel}>TO REVIEW</Text></View>
               </View>
+              {removedKeys.length > 0 && (
+                <Text style={styles.removedNote}>
+                  {removedKeys.length} location{removedKeys.length === 1 ? "" : "s"} removed and will not be saved.
+                </Text>
+              )}
             </View>
 
             <View style={styles.reviewList}>
@@ -295,11 +339,13 @@ export default function HandleShareScreen() {
                   <Text style={styles.actionErrorText}>{actionError}</Text>
                 </View>
               )}
-              {restaurants.map((restaurant, index) => {
-                const key = String(index);
+              {activeRestaurants.map(({ restaurant, restaurantIndex }, visibleIndex) => {
+                const key = String(restaurantIndex);
                 const review = reviews[key] ?? {
                   query: extractionQuery(restaurant),
                   candidates: restaurant.place_resolution.candidates,
+                  selectedPlaceId: restaurant.place_resolution.exact_place?.place_id,
+                  isEditing: !restaurant.place_resolution.exact_place,
                   isSearching: false,
                 };
                 const extractedLocation = [
@@ -309,35 +355,52 @@ export default function HandleShareScreen() {
                 ].filter(Boolean).join(" · ");
                 return (
                   <LocationReviewCard
-                    key={`${index}-${restaurant.extraction.name ?? "unknown"}`}
+                    key={`${restaurantIndex}-${restaurant.extraction.name ?? "unknown"}`}
                     candidates={review.candidates}
                     error={review.error}
                     evidenceSources={evidenceLabels(restaurant.extraction.evidence_refs)}
                     exactPlace={restaurant.place_resolution.exact_place}
                     extractedLocation={extractedLocation}
                     extractedName={restaurant.extraction.name}
+                    isEditing={review.isEditing}
                     isSearching={review.isSearching}
+                    onCancelEdit={() => updateReview(key, {
+                      candidates: restaurant.place_resolution.candidates,
+                      error: undefined,
+                      isEditing: false,
+                      query: extractionQuery(restaurant),
+                      selectedPlaceId: restaurant.place_resolution.exact_place?.place_id,
+                    })}
+                    onEdit={() => updateReview(key, { error: undefined, isEditing: true })}
                     onQueryChange={(query) => updateReview(key, { query })}
-                    onSearch={(nearMe) => search(key, index, nearMe)}
+                    onRemove={() => removeLocation(
+                      key,
+                      restaurant.place_resolution.exact_place?.name
+                        ?? restaurant.extraction.name
+                        ?? "This location",
+                    )}
+                    onSearch={(nearMe) => search(key, restaurantIndex, nearMe)}
                     onSelect={(candidate) => updateReview(key, { selectedPlaceId: candidate.place_id })}
-                    position={index + 1}
+                    position={visibleIndex + 1}
                     query={review.query}
                     selectedPlaceId={review.selectedPlaceId}
                   />
                 );
               })}
 
-              {manualKeys.map((key, manualIndex) => (
+              {activeManualKeys.map((key, manualIndex) => (
                 <LocationReviewCard
                   key={key}
                   candidates={reviews[key]?.candidates ?? []}
                   error={reviews[key]?.error}
                   evidenceSources={[]}
+                  isEditing
                   isSearching={reviews[key]?.isSearching ?? false}
                   onQueryChange={(query) => updateReview(key, { query })}
+                  onRemove={() => removeLocation(key, reviews[key]?.query || "This location")}
                   onSearch={(nearMe) => search(key, -1, nearMe)}
                   onSelect={(candidate) => updateReview(key, { selectedPlaceId: candidate.place_id })}
-                  position={restaurants.length + manualIndex + 1}
+                  position={activeRestaurants.length + manualIndex + 1}
                   query={reviews[key]?.query ?? ""}
                   selectedPlaceId={reviews[key]?.selectedPlaceId}
                 />
@@ -355,12 +418,10 @@ export default function HandleShareScreen() {
                 <Text style={styles.primaryText}>{isSaving ? "Saving exact places…" : `Save ${selectedCount} selected location${selectedCount === 1 ? "" : "s"}`}</Text>
               </Pressable>
             )}
-            {exactCount > 0 && (
-              <Pressable onPress={() => router.replace("/(tabs)")} style={styles.secondaryButton}>
-                <Ionicons name="map" size={17} color={colors.espresso} />
-                <Text style={styles.secondaryText}>Open my food map</Text>
-              </Pressable>
-            )}
+            <Pressable onPress={leaveAnalysis} style={styles.secondaryButton}>
+              <Ionicons name="close" size={17} color={colors.espresso} />
+              <Text style={styles.secondaryText}>Back without saving</Text>
+            </Pressable>
           </View>
         )}
       </ScrollView>
@@ -406,6 +467,7 @@ const styles = StyleSheet.create({
   summaryValue: { color: colors.ink, fontFamily: displayFont, fontSize: 22, fontWeight: "700" },
   summaryLabel: { color: colors.muted, fontFamily: bodyFont, fontSize: 8, fontWeight: "900", letterSpacing: 1, marginTop: 2 },
   summaryDivider: { backgroundColor: colors.line, height: 30, width: 1 },
+  removedNote: { color: colors.error, fontFamily: bodyFont, fontSize: 10, fontWeight: "700", lineHeight: 15, marginTop: 11, textAlign: "center" },
   reviewList: { gap: 13, marginTop: 14 },
   actionError: { alignItems: "flex-start", backgroundColor: "#F4E3D6", borderRadius: 14, flexDirection: "row", gap: 8, padding: 12 },
   actionErrorText: { color: colors.error, flex: 1, fontFamily: bodyFont, fontSize: 11, fontWeight: "700", lineHeight: 16 },

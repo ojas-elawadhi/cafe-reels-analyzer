@@ -89,8 +89,6 @@ async def create_job(
         reel_url = normalize_reel_url(body.reel_url)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    if await store.active_job_for_user(user_id):
-        raise HTTPException(status_code=409, detail="One Reel is already being analyzed.")
     if await store.jobs_today_for_user(user_id) >= settings.max_daily_jobs_per_user:
         raise HTTPException(
             status_code=429,
@@ -242,7 +240,11 @@ async def confirm_job_places(
             "corrections": corrections,
         }
     )
-    await store.save_result(job, updated_result)
+    await store.save_result(
+        job,
+        updated_result,
+        persist_place_ids={place.place_id for place in confirmed_places},
+    )
     updated_job = await store.get_job(job.id, user_id)
     if not updated_job:
         raise HTTPException(status_code=404, detail="Updated analysis result not found.")

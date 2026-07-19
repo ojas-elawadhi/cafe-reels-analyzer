@@ -1,6 +1,8 @@
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from app.pipeline import extraction as extraction_pipeline
 from app.pipeline.extraction import (
     ExtractionEnvelope,
@@ -307,3 +309,126 @@ def test_extract_restaurants_runs_final_consolidation_before_sanitizing(monkeypa
     assert captured["evidence"] == evidence
     assert len(restaurants) == 1
     assert restaurants[0].area == "Kamala Nagar"
+
+
+def test_single_source_candidate_skips_unnecessary_final_ai_call():
+    candidate = ExtractedRestaurant(
+        name="Ramyun Pop",
+        city="Delhi",
+        area="Anand Vihar",
+        address_hint="169, Vikas Marg Extension, Karkardooma",
+        evidence_refs=["caption:0"],
+    )
+    client = SimpleNamespace(
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(
+                create=lambda **request: pytest.fail("Final AI call should be skipped")
+            )
+        )
+    )
+
+    restaurants = _consolidate_extractions(
+        [("caption", candidate)],
+        [EvidenceItem(id="caption:0", kind="caption", text="Ramyun Pop, Anand Vihar")],
+        client,
+        Settings(groq_api_key="test"),
+    )
+
+    assert restaurants == [candidate]
+
+
+def test_final_consolidation_failure_uses_deterministic_source_merge(monkeypatch):
+    evidence = [
+        EvidenceItem(
+            id="caption:0",
+            kind="caption",
+            text="Ramyun Pop, 169 Vikas Marg Extension, Anand Vihar",
+        ),
+        EvidenceItem(
+            id="audio:0",
+            kind="audio",
+            text="Ramyun Pop in Anand Vihar",
+        ),
+    ]
+    by_source = {
+        "caption": ExtractedRestaurant(
+            name="Ramyun Pop",
+            city="Delhi",
+            area="Anand Vihar",
+            address_hint="169 Vikas Marg Extension",
+            evidence_refs=["caption:0"],
+        ),
+        "audio": ExtractedRestaurant(
+            name="Ramyun Pop",
+            area="Anand Vihar",
+            evidence_refs=["audio:0"],
+        ),
+    }
+
+    monkeypatch.setattr(extraction_pipeline, "Groq", lambda api_key: object())
+    monkeypatch.setattr(
+        extraction_pipeline,
+        "_extract_batch",
+        lambda batch, client, settings: [by_source[batch[0].kind]],
+    )
+
+    def fail_consolidation(*args, **kwargs):
+        raise RuntimeError("provider rate limited")
+
+    monkeypatch.setattr(
+        extraction_pipeline, "_consolidate_extractions", fail_consolidation
+    )
+
+    restaurants = extraction_pipeline.extract_restaurants(
+        evidence, Settings(groq_api_key="test")
+    )
+
+    assert len(restaurants) == 1
+    assert restaurants[0].name == "Ramyun Pop"
+    assert restaurants[0].address_hint == "169 Vikas Marg Extension"
+    assert restaurants[0].evidence_refs == ["caption:0", "audio:0"]
+
+
+def test_successful_caption_is_kept_when_another_source_extraction_fails(monkeypatch):
+    evidence = [
+        EvidenceItem(id="caption:0", kind="caption", text="Ramyun Pop, Anand Vihar"),
+        EvidenceItem(id="audio:0", kind="audio", text="unclear speech"),
+    ]
+    candidate = ExtractedRestaurant(
+        name="Ramyun Pop",
+        area="Anand Vihar",
+        evidence_refs=["caption:0"],
+    )
+
+    monkeypatch.setattr(extraction_pipeline, "Groq", lambda api_key: object())
+
+    def extract_batch(batch, client, settings):
+        if batch[0].kind == "audio":
+            raise RuntimeError("audio extraction unavailable")
+        return [candidate]
+
+    monkeypatch.setattr(extraction_pipeline, "_extract_batch", extract_batch)
+
+    restaurants = extraction_pipeline.extract_restaurants(
+        evidence, Settings(groq_api_key="test")
+    )
+
+    assert restaurants == [candidate]
+
+
+def test_rate_limit_is_reported_when_no_source_can_be_extracted(monkeypatch):
+    class ProviderRateLimit(Exception):
+        status_code = 429
+
+    monkeypatch.setattr(extraction_pipeline, "Groq", lambda api_key: object())
+    monkeypatch.setattr(
+        extraction_pipeline,
+        "_extract_batch",
+        lambda batch, client, settings: (_ for _ in ()).throw(ProviderRateLimit()),
+    )
+
+    with pytest.raises(RuntimeError, match="reached its rate limit"):
+        extraction_pipeline.extract_restaurants(
+            [EvidenceItem(id="caption:0", kind="caption", text="Ramyun Pop")],
+            Settings(groq_api_key="test"),
+        )

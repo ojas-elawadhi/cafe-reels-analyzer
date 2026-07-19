@@ -16,9 +16,10 @@ The code is complete enough to run in demo mode now. A real Reel cannot be analy
    - The default models are `whisper-large-v3-turbo` for speech and `openai/gpt-oss-20b` for JSON extraction
 
 3. **Google Cloud project with billing enabled**
-   - Enable Places API (New), Cloud Vision API, and Maps SDK for Android
+   - Enable Places API (New), Cloud Vision API, Maps SDK for Android, and Maps SDK for iOS when building for iPhone
    - Create a backend API key restricted to Places API and Cloud Vision API
    - Create a separate Android key restricted to package `com.ojase.cafereelsanalyzer` and the signing SHA-1
+   - Create a separate iOS key restricted to bundle identifier `com.ojase.cafereelsanalyzer`
    - The backend key can be entered for both `GOOGLE_PLACES_API_KEY` and `GOOGLE_VISION_API_KEY`
 
 4. **Railway**
@@ -46,6 +47,7 @@ EXPO_PUBLIC_API_URL=https://your-worker.up.railway.app
 EXPO_PUBLIC_SUPABASE_URL=https://your-project.supabase.co
 EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY=sb_publishable_xxx
 EXPO_PUBLIC_GOOGLE_MAPS_ANDROID_KEY=AIza_xxx
+EXPO_PUBLIC_GOOGLE_MAPS_IOS_KEY=AIza_xxx
 ```
 
 Then install and run:
@@ -67,6 +69,9 @@ npx eas build --profile development --platform android
 ```
 
 Install that APK, open a public Reel in Instagram, tap Share, and select Cafe Reels Analyzer.
+
+For Google Maps on iPhone, set the iOS Maps key and rebuild the iOS app. Without that
+key, the app intentionally falls back to Apple Maps so saved pins remain usable.
 
 ## 2. Worker service
 

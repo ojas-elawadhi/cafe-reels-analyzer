@@ -12,6 +12,8 @@ All `/v1` endpoints accept the user's Supabase access token as `Authorization: B
 - `GET /health`
 
 Job states are `queued`, `processing`, `needs_review`, `completed`, and `failed`. The app polls while a job is active.
+Users may submit additional Reels while another job is queued or processing. Every accepted job is
+added to the durable `reel_analysis` queue and is processed according to worker concurrency.
 
 There is no application-level cap on the number of restaurants extracted from a Reel. Numbered
 lists and explicitly named branches are returned as separate restaurant entries. Google Place
@@ -115,6 +117,8 @@ The result stored in `analysis_jobs.result` follows this shape:
 }
 ```
 
-Only `place_resolution.exact_place` is written to `user_places`. AI output cannot set its Place ID,
-coordinates, or Maps URI. User-confirmed locations are looked up again by Place ID on the worker
-before they are saved.
+Analysis results are staged for review, including automatic exact matches. Nothing is written to
+`user_places` until the client submits the retained Place IDs to `/confirm`. This lets the user
+remove an extracted location or replace an automatic match before saving. AI output cannot set a
+Place ID, coordinates, or Maps URI; every submitted location is looked up again by Place ID on the
+worker, and only those explicitly confirmed Place IDs are saved.

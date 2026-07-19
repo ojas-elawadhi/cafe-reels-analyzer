@@ -1,17 +1,27 @@
 import { useIncomingShare } from "expo-sharing";
 import { usePathname, useRouter } from "expo-router";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 
 export function ShareListener() {
   const { sharedPayloads } = useIncomingShare();
   const pathname = usePathname();
   const router = useRouter();
+  const handledPayload = useRef<string | undefined>(undefined);
+  const payloadSignature = sharedPayloads
+    .map((payload) => `${payload.shareType ?? "text"}:${payload.value ?? ""}`)
+    .join("|");
 
   useEffect(() => {
-    if (sharedPayloads.length > 0 && pathname !== "/handle-share") {
+    if (!payloadSignature) {
+      handledPayload.current = undefined;
+      return;
+    }
+    if (handledPayload.current === payloadSignature) return;
+    handledPayload.current = payloadSignature;
+    if (pathname !== "/handle-share") {
       router.push("/handle-share");
     }
-  }, [pathname, router, sharedPayloads]);
+  }, [pathname, payloadSignature, router]);
 
   return null;
 }
