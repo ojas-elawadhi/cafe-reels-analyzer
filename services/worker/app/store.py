@@ -165,6 +165,44 @@ class Store:
 
     async def save_result(self, job: JobRecord, result: AnalysisResult) -> None:
         final_status = "completed" if result.unresolved_count == 0 else "needs_review"
+        saved_places: list[SavedPlace] = []
+        for restaurant in result.restaurants:
+            place = restaurant.place_resolution.exact_place
+            if restaurant.place_resolution.status != "exact" or place is None:
+                continue
+            saved_places.append(
+                SavedPlace(
+                    id=str(uuid4()),
+                    google_place_id=place.place_id,
+                    name=place.name,
+                    formatted_address=place.formatted_address,
+                    latitude=place.latitude,
+                    longitude=place.longitude,
+                    google_maps_uri=place.google_maps_uri,
+                    primary_type=place.primary_type,
+                    dishes=restaurant.extraction.dishes,
+                    cuisines=restaurant.extraction.cuisines,
+                    occasion_tags=restaurant.extraction.occasion_tags,
+                    reel_url=result.source.url,
+                    creator_handle=result.source.creator_handle,
+                    saved_at=datetime.now(UTC),
+                )
+            )
+        if not self.is_live:
+            for saved in saved_places:
+                self._places[f"{job.user_id}:{saved.google_place_id}"] = saved
+        elif saved_places:
+            payload = [
+                saved.model_dump(mode="json") | {"user_id": job.user_id}
+                for saved in saved_places
+            ]
+            await self._rest(
+                "POST",
+                "/rest/v1/user_places?on_conflict=user_id,google_place_id",
+                json=payload,
+                prefer="resolution=merge-duplicates,return=minimal",
+            )
+
         await self.update_job(
             job.id,
             status=final_status,
@@ -173,36 +211,6 @@ class Store:
             result=result.model_dump(mode="json"),
             error=None,
         )
-        for restaurant in result.restaurants:
-            place = restaurant.place_resolution.exact_place
-            if restaurant.place_resolution.status != "exact" or place is None:
-                continue
-            saved = SavedPlace(
-                id=str(uuid4()),
-                google_place_id=place.place_id,
-                name=place.name,
-                formatted_address=place.formatted_address,
-                latitude=place.latitude,
-                longitude=place.longitude,
-                google_maps_uri=place.google_maps_uri,
-                primary_type=place.primary_type,
-                dishes=restaurant.extraction.dishes,
-                cuisines=restaurant.extraction.cuisines,
-                occasion_tags=restaurant.extraction.occasion_tags,
-                reel_url=result.source.url,
-                creator_handle=result.source.creator_handle,
-                saved_at=datetime.now(UTC),
-            )
-            if not self.is_live:
-                self._places[f"{job.user_id}:{place.place_id}"] = saved
-                continue
-            payload = saved.model_dump(mode="json") | {"user_id": job.user_id}
-            await self._rest(
-                "POST",
-                "/rest/v1/user_places?on_conflict=user_id,google_place_id",
-                json=payload,
-                prefer="resolution=merge-duplicates,return=minimal",
-            )
 
     async def list_places(self, user_id: str) -> list[SavedPlace]:
         if not self.is_live:

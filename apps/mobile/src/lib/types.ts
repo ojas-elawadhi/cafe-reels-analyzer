@@ -29,6 +29,8 @@ export type PlaceCandidate = {
   latitude: number;
   longitude: number;
   google_maps_uri: string;
+  primary_type?: string | null;
+  business_status?: string | null;
   score: number;
 };
 
@@ -47,15 +49,24 @@ export type AnalysisResult = {
       name?: string | null;
       city?: string | null;
       area?: string | null;
+      address_hint?: string | null;
+      instagram_handle?: string | null;
       dishes: Dish[];
       cuisines: string[];
       occasion_tags: string[];
+      evidence_refs?: string[];
     };
     place_resolution: PlaceResolution;
   }[];
   exact_place_count: number;
   unresolved_count: number;
   warnings: string[];
+};
+
+export type PlaceSelection = {
+  restaurant_index: number | null;
+  place_id: string;
+  search_query?: string;
 };
 
 export type AnalysisJob = {

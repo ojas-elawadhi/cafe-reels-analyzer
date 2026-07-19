@@ -6,10 +6,50 @@ All `/v1` endpoints accept the user's Supabase access token as `Authorization: B
 
 - `POST /v1/jobs` with `{ "reel_url": "https://www.instagram.com/reel/.../" }`
 - `GET /v1/jobs/{job_id}`
+- `POST /v1/jobs/{job_id}/restaurants/{restaurant_index}/place-search`
+- `POST /v1/jobs/{job_id}/confirm`
 - `GET /v1/places`
 - `GET /health`
 
 Job states are `queued`, `processing`, `needs_review`, `completed`, and `failed`. The app polls while a job is active.
+
+There is no application-level cap on the number of restaurants extracted from a Reel. Numbered
+lists and explicitly named branches are returned as separate restaurant entries. Google Place
+resolution uses bounded concurrency so long lists are processed completely without overwhelming
+the worker.
+
+## Ambiguous-place review
+
+Search or rerank an extracted restaurant with:
+
+```json
+{
+  "query": "Chili's Connaught Place Delhi",
+  "latitude": 28.6315,
+  "longitude": 77.2167
+}
+```
+
+Coordinates are optional and are used only as a Google Places location bias. Use restaurant index
+`-1` when the extractor found no restaurant and the user is performing a manual search.
+
+Confirm one or more canonical Google Place IDs with:
+
+```json
+{
+  "selections": [
+    {
+      "restaurant_index": 0,
+      "place_id": "ChIJ...",
+      "search_query": "Chili's Connaught Place Delhi"
+    }
+  ]
+}
+```
+
+Set `restaurant_index` to `null` for a manually added place. The worker retrieves Place Details
+from Google, updates the analysis result, records the search and selection in `result.corrections`
+for future ranking improvements, and upserts the confirmed place into `user_places`.
 
 ## Analysis result
 
@@ -75,4 +115,6 @@ The result stored in `analysis_jobs.result` follows this shape:
 }
 ```
 
-Only `place_resolution.exact_place` is written to `user_places`. AI output cannot set its Place ID, coordinates, or Maps URI.
+Only `place_resolution.exact_place` is written to `user_places`. AI output cannot set its Place ID,
+coordinates, or Maps URI. User-confirmed locations are looked up again by Place ID on the worker
+before they are saved.

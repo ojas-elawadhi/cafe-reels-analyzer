@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 JobStatus = Literal["queued", "processing", "needs_review", "completed", "failed"]
 ResolutionStatus = Literal["exact", "ambiguous", "not_found"]
@@ -12,6 +12,36 @@ ResolutionStatus = Literal["exact", "ambiguous", "not_found"]
 
 class JobCreate(BaseModel):
     reel_url: str = Field(min_length=10, max_length=2048)
+
+
+class PlaceSearchRequest(BaseModel):
+    query: str = Field(min_length=2, max_length=300)
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+
+    @model_validator(mode="after")
+    def location_is_complete(self) -> PlaceSearchRequest:
+        if (self.latitude is None) != (self.longitude is None):
+            raise ValueError("Latitude and longitude must be supplied together.")
+        return self
+
+
+class PlaceSelection(BaseModel):
+    restaurant_index: int | None = Field(default=None, ge=0)
+    place_id: str = Field(min_length=3, max_length=300)
+    search_query: str | None = Field(default=None, max_length=300)
+
+
+class PlaceConfirmationRequest(BaseModel):
+    selections: list[PlaceSelection] = Field(min_length=1)
+
+
+class PlaceCorrection(BaseModel):
+    restaurant_index: int | None = None
+    search_query: str | None = None
+    selected_place_id: str
+    selected_place_name: str
+    confirmed_at: datetime
 
 
 class EvidenceItem(BaseModel):
@@ -81,6 +111,7 @@ class AnalysisResult(BaseModel):
     exact_place_count: int = 0
     unresolved_count: int = 0
     warnings: list[str] = Field(default_factory=list)
+    corrections: list[PlaceCorrection] = Field(default_factory=list)
 
 
 class JobRecord(BaseModel):

@@ -33,12 +33,12 @@ def test_chain_without_branch_clue_is_never_exact():
     assert result.exact_place is None
 
 
-def test_city_only_is_not_enough_even_for_one_result():
+def test_city_only_can_resolve_one_unique_result():
     extraction = ExtractedRestaurant(name="Cafe Known", city="Mumbai")
     only_result = candidate("one", "Cafe Known", "Fort, Mumbai")
     result = resolve_candidates(extraction, [only_result])
-    assert result.status == "ambiguous"
-    assert result.exact_place is None
+    assert result.status == "exact"
+    assert result.exact_place.place_id == "one"
 
 
 def test_wrong_name_does_not_win_on_location_alone():

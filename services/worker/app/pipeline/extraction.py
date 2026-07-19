@@ -7,21 +7,26 @@ from typing import Any
 from groq import Groq
 from pydantic import BaseModel, Field
 
-from app.schemas import EvidenceItem, ExtractedRestaurant
+from app.schemas import Dish, EvidenceItem, ExtractedRestaurant
 from app.settings import Settings
 
 
 class ExtractionEnvelope(BaseModel):
-    restaurants: list[ExtractedRestaurant] = Field(default_factory=list, max_length=5)
+    restaurants: list[ExtractedRestaurant] = Field(default_factory=list)
 
 
 SYSTEM_PROMPT = """You extract restaurants from evidence captured from one Instagram food reel.
 Use only facts stated in the supplied caption, transcript, or OCR. Never invent a restaurant,
 branch, area, dish, price, or address. A creator handle is not automatically a restaurant name.
-Keep evidence_refs so every important claim is traceable. If multiple branches are possible,
-retain only known city/area clues and do not guess. Every evidence_refs value must be an array
-of the supplied evidence ID strings, for example ["caption:0", "audio:2", "ocr:10.0"]. Never
-put objects or evidence text inside evidence_refs. Return JSON matching the provided schema."""
+Extract every restaurant or branch mentioned; never return only the first item or summarize a
+numbered list. If one list item explicitly names multiple areas or branches, return one restaurant
+entry per named area or branch. Keep evidence_refs so every important claim is traceable. If a
+branch is not identified, retain only known city/area clues and do not guess. Every evidence_refs
+value must be an array of the supplied evidence ID strings, for example ["caption:0", "audio:2",
+"ocr:10.0"]. Never put objects or evidence text inside evidence_refs. Return JSON matching the
+provided schema."""
+
+MAX_EVIDENCE_BATCH_CHARS = 36000
 
 
 def _normalized_text(value: str) -> str:
@@ -114,23 +119,174 @@ def _normalize_evidence_references(
     return payload
 
 
-def extract_restaurants(
-    evidence: list[EvidenceItem], settings: Settings
+def _decode_json(content: str) -> Any:
+    cleaned = content.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    try:
+        return json.loads(cleaned)
+    except json.JSONDecodeError:
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start < 0 or end <= start:
+            raise
+        return json.loads(cleaned[start : end + 1])
+
+
+def _numbered_item_count(evidence: list[EvidenceItem]) -> int:
+    numbers: set[int] = set()
+    for item in evidence:
+        numbers.update(
+            int(match)
+            for match in re.findall(r"(?m)^\s*(\d{1,3})[.)]\s+\S", item.text)
+        )
+    return len(numbers) if len(numbers) >= 3 else 0
+
+
+def _evidence_batches(evidence: list[EvidenceItem]) -> list[list[EvidenceItem]]:
+    batches: list[list[EvidenceItem]] = []
+    for kind in ("caption", "audio", "ocr"):
+        current: list[EvidenceItem] = []
+        current_chars = 0
+        for item in (entry for entry in evidence if entry.kind == kind):
+            item_chars = len(item.text) + len(item.id) + 8
+            if current and current_chars + item_chars > MAX_EVIDENCE_BATCH_CHARS:
+                batches.append(current)
+                current = []
+                current_chars = 0
+            current.append(item)
+            current_chars += item_chars
+        if current:
+            batches.append(current)
+    return batches
+
+
+def _unique_strings(*groups: list[str]) -> list[str]:
+    output: list[str] = []
+    seen: set[str] = set()
+    for value in (item for group in groups for item in group):
+        key = _normalized_text(value)
+        if key and key not in seen:
+            seen.add(key)
+            output.append(value)
+    return output
+
+
+def _prefer_specific(left: str | None, right: str | None) -> str | None:
+    if not left:
+        return right
+    if not right:
+        return left
+    return right if len(_normalized_text(right)) > len(_normalized_text(left)) else left
+
+
+def _merge_dishes(left: list[Dish], right: list[Dish]) -> list[Dish]:
+    merged = list(left)
+    for incoming in right:
+        existing_index = next(
+            (
+                index
+                for index, dish in enumerate(merged)
+                if _normalized_text(dish.name) == _normalized_text(incoming.name)
+            ),
+            None,
+        )
+        if existing_index is None:
+            merged.append(incoming)
+            continue
+        existing = merged[existing_index]
+        merged[existing_index] = existing.model_copy(
+            update={
+                "price": existing.price if existing.price is not None else incoming.price,
+                "currency": existing.currency or incoming.currency,
+                "evidence_refs": _unique_strings(
+                    existing.evidence_refs, incoming.evidence_refs
+                ),
+            }
+        )
+    return merged
+
+
+def _same_restaurant(left: ExtractedRestaurant, right: ExtractedRestaurant) -> bool:
+    left_handle = _normalized_text(left.instagram_handle)
+    right_handle = _normalized_text(right.instagram_handle)
+    same_identity = bool(left_handle and left_handle == right_handle)
+    if not same_identity:
+        left_name = _normalized_text(left.name)
+        right_name = _normalized_text(right.name)
+        same_identity = bool(left_name and left_name == right_name)
+    if not same_identity:
+        return False
+    left_area = _normalized_text(left.area)
+    right_area = _normalized_text(right.area)
+    if left_area and right_area and left_area != right_area:
+        return False
+    left_city = _normalized_text(left.city)
+    right_city = _normalized_text(right.city)
+    return not (left_city and right_city and left_city != right_city)
+
+
+def merge_restaurant(
+    left: ExtractedRestaurant, right: ExtractedRestaurant
+) -> ExtractedRestaurant:
+    return left.model_copy(
+        update={
+            "name": _prefer_specific(left.name, right.name),
+            "city": _prefer_specific(left.city, right.city),
+            "area": _prefer_specific(left.area, right.area),
+            "address_hint": _prefer_specific(left.address_hint, right.address_hint),
+            "instagram_handle": left.instagram_handle or right.instagram_handle,
+            "dishes": _merge_dishes(left.dishes, right.dishes),
+            "cuisines": _unique_strings(left.cuisines, right.cuisines),
+            "occasion_tags": _unique_strings(left.occasion_tags, right.occasion_tags),
+            "evidence_refs": _unique_strings(left.evidence_refs, right.evidence_refs),
+        }
+    )
+
+
+def _merge_restaurants(
+    extractions: list[ExtractedRestaurant],
 ) -> list[ExtractedRestaurant]:
-    if not evidence:
-        return []
+    merged: list[ExtractedRestaurant] = []
+    for incoming in extractions:
+        existing_index = next(
+            (
+                index
+                for index, existing in enumerate(merged)
+                if _same_restaurant(existing, incoming)
+            ),
+            None,
+        )
+        if existing_index is None:
+            merged.append(incoming)
+        else:
+            merged[existing_index] = merge_restaurant(merged[existing_index], incoming)
+    return merged
+
+
+def _extract_batch(
+    evidence: list[EvidenceItem], client: Groq, settings: Settings
+) -> list[ExtractedRestaurant]:
     payload = "\n\n".join(f"[{item.id} | {item.kind}]\n{item.text}" for item in evidence)
+    expected_items = _numbered_item_count(evidence)
+    if expected_items:
+        payload += (
+            f"\n\nCompleteness check: this evidence contains at least {expected_items} "
+            "numbered list items. Return a restaurant entry for every restaurant item."
+        )
     schema = ExtractionEnvelope.model_json_schema()
     system_prompt = f"{SYSTEM_PROMPT}\n\nOUTPUT JSON SCHEMA:\n{json.dumps(schema)}"
-    client = Groq(api_key=settings.groq_api_key)
-    request = {
+    base_request: dict[str, Any] = {
         "model": settings.groq_extraction_model,
         "temperature": 0,
         "messages": [
             {"role": "system", "content": system_prompt},
-            {"role": "user", "content": payload[:50000]},
+            {"role": "user", "content": payload},
         ],
-        "response_format": {
+    }
+    response_formats: list[dict[str, Any] | None] = [
+        {
             "type": "json_schema",
             "json_schema": {
                 "name": "reel_restaurants",
@@ -138,18 +294,52 @@ def extract_restaurants(
                 "schema": schema,
             },
         },
-    }
-    try:
-        response = client.chat.completions.create(**request)
-    except Exception:
-        request["response_format"] = {"type": "json_object"}
-        response = client.chat.completions.create(**request)
-    content = response.choices[0].message.content or '{"restaurants": []}'
-    decoded = _normalize_evidence_references(json.loads(content), evidence)
-    extracted = ExtractionEnvelope.model_validate(decoded).restaurants
+        {"type": "json_object"},
+        None,
+    ]
+    last_error: Exception | None = None
+    for response_format in response_formats:
+        request = dict(base_request)
+        if response_format is not None:
+            request["response_format"] = response_format
+        try:
+            response = client.chat.completions.create(**request)
+            content = response.choices[0].message.content or '{"restaurants": []}'
+            decoded = _normalize_evidence_references(_decode_json(content), evidence)
+            restaurants = ExtractionEnvelope.model_validate(decoded).restaurants
+            if expected_items and len(restaurants) < expected_items:
+                raise ValueError(
+                    f"Extractor returned {len(restaurants)} of {expected_items} numbered items."
+                )
+            return restaurants
+        except Exception as exc:
+            last_error = exc
+    raise RuntimeError(
+        "The restaurant extractor could not produce valid structured data after retrying."
+    ) from last_error
+
+
+def extract_restaurants(
+    evidence: list[EvidenceItem], settings: Settings
+) -> list[ExtractedRestaurant]:
+    if not evidence:
+        return []
+    client = Groq(api_key=settings.groq_api_key)
+    extracted: list[ExtractedRestaurant] = []
+    errors: list[Exception] = []
+    for batch in _evidence_batches(evidence):
+        try:
+            extracted.extend(_extract_batch(batch, client, settings))
+        except Exception as exc:
+            errors.append(exc)
+    if errors:
+        raise RuntimeError(
+            "One evidence source could not be extracted completely after retrying."
+        ) from errors[0]
+
     valid_references = {item.id for item in evidence}
     sanitized: list[ExtractedRestaurant] = []
-    for restaurant in extracted:
+    for restaurant in _merge_restaurants(extracted):
         dishes = [
             dish.model_copy(
                 update={

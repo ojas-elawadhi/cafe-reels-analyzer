@@ -59,31 +59,64 @@ def _hamming_distance(left: int, right: int) -> int:
 def extract_frames(video_path: Path, output_dir: Path, settings: Settings) -> list[VideoFrame]:
     frames_dir = output_dir / "frames"
     frames_dir.mkdir(exist_ok=True)
-    pattern = frames_dir / "frame-%04d.jpg"
+    intro_pattern = frames_dir / "intro-%04d.jpg"
+    regular_pattern = frames_dir / "regular-%04d.jpg"
+    if settings.intro_ocr_seconds:
+        _run_ffmpeg(
+            [
+                "-i",
+                str(video_path),
+                "-t",
+                str(settings.intro_ocr_seconds),
+                "-vf",
+                "fps=1,scale='min(1280,iw)':-2",
+                "-q:v",
+                "3",
+                str(intro_pattern),
+            ]
+        )
     _run_ffmpeg(
         [
             "-i",
             str(video_path),
             "-vf",
             f"fps=1/{settings.frame_interval_seconds},scale='min(1280,iw)':-2",
-            "-frames:v",
-            str(settings.max_ocr_frames * 2),
             "-q:v",
             "3",
-            str(pattern),
+            str(regular_pattern),
         ]
     )
+    intro = [
+        VideoFrame(path=path, timestamp_seconds=float(index))
+        for index, path in enumerate(sorted(frames_dir.glob("intro-*.jpg")))
+    ]
+    regular = [
+        VideoFrame(path=path, timestamp_seconds=index * settings.frame_interval_seconds)
+        for index, path in enumerate(sorted(frames_dir.glob("regular-*.jpg")))
+        if index * settings.frame_interval_seconds >= settings.intro_ocr_seconds
+    ]
+    remaining = max(0, settings.max_ocr_frames - len(intro))
+    if remaining and len(regular) > remaining:
+        if remaining == 1:
+            regular = [regular[len(regular) // 2]]
+        else:
+            indexes = {
+                round(index * (len(regular) - 1) / (remaining - 1))
+                for index in range(remaining)
+            }
+            regular = [frame for index, frame in enumerate(regular) if index in indexes]
+    elif not remaining:
+        regular = []
+
     unique: list[VideoFrame] = []
     hashes: list[int] = []
-    for index, path in enumerate(sorted(frames_dir.glob("frame-*.jpg"))):
-        value = _average_hash(path)
+    for frame in intro + regular:
+        value = _average_hash(frame.path)
         if hashes and min(_hamming_distance(value, previous) for previous in hashes) <= 4:
-            path.unlink(missing_ok=True)
+            frame.path.unlink(missing_ok=True)
             continue
         hashes.append(value)
-        unique.append(
-            VideoFrame(path=path, timestamp_seconds=index * settings.frame_interval_seconds)
-        )
+        unique.append(frame)
         if len(unique) >= settings.max_ocr_frames:
             break
-    return unique
+    return sorted(unique, key=lambda frame: frame.timestamp_seconds)

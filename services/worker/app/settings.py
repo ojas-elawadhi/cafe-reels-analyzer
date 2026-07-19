@@ -26,7 +26,9 @@ class Settings(BaseSettings):
     max_reel_duration_seconds: int = 180
     max_reel_bytes: int = 100 * 1024 * 1024
     frame_interval_seconds: float = 5.0
+    intro_ocr_seconds: int = Field(default=10, ge=0, le=30)
     max_ocr_frames: int = 36
+    place_resolution_concurrency: int = Field(default=5, ge=1, le=20)
     queue_visibility_seconds: int = 600
     poll_interval_seconds: float = 2.0
     analysis_concurrency: int = Field(default=1, ge=1, le=4)

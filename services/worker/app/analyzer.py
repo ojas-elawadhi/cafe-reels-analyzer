@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 
 from app.mock_data import build_demo_result
-from app.pipeline.extraction import extract_restaurants
+from app.pipeline.extraction import extract_restaurants, merge_restaurant
 from app.pipeline.instagram import download_reel
 from app.pipeline.media import extract_audio, extract_frames
 from app.pipeline.ocr import read_frames
@@ -81,16 +81,43 @@ class Analyzer:
                 extractions = await asyncio.to_thread(extract_restaurants, evidence, self.settings)
 
                 await self._progress(job.id, 84, "Resolving exact Google Place IDs")
+                place_semaphore = asyncio.Semaphore(
+                    self.settings.place_resolution_concurrency
+                )
+
+                async def resolve_place(item):
+                    async with place_semaphore:
+                        return await asyncio.to_thread(
+                            search_and_resolve, item, self.settings
+                        )
+
                 resolutions = await asyncio.gather(
-                    *(
-                        asyncio.to_thread(search_and_resolve, item, self.settings)
-                        for item in extractions
-                    )
+                    *(resolve_place(item) for item in extractions)
                 )
                 restaurants = [
                     RestaurantResult(extraction=extraction, place_resolution=resolution)
                     for extraction, resolution in zip(extractions, resolutions, strict=True)
                 ]
+                deduplicated: list[RestaurantResult] = []
+                exact_indexes: dict[str, int] = {}
+                for restaurant in restaurants:
+                    place = restaurant.place_resolution.exact_place
+                    if place is None or restaurant.place_resolution.status != "exact":
+                        deduplicated.append(restaurant)
+                        continue
+                    existing_index = exact_indexes.get(place.place_id)
+                    if existing_index is None:
+                        exact_indexes[place.place_id] = len(deduplicated)
+                        deduplicated.append(restaurant)
+                        continue
+                    existing = deduplicated[existing_index]
+                    deduplicated[existing_index] = RestaurantResult(
+                        extraction=merge_restaurant(
+                            existing.extraction, restaurant.extraction
+                        ),
+                        place_resolution=existing.place_resolution,
+                    )
+                restaurants = deduplicated
                 exact_count = sum(item.place_resolution.status == "exact" for item in restaurants)
                 unresolved_count = sum(
                     item.place_resolution.status != "exact" for item in restaurants

@@ -32,7 +32,8 @@ The code is complete enough to run in demo mode now. A real Reel cannot be analy
 
 6. **Testing material**
    - A few public Instagram food Reel URLs with known restaurant branches
-   - At least one deliberately ambiguous chain Reel to verify that no pin is created
+   - At least one deliberately ambiguous chain Reel to verify candidate selection
+   - One long numbered-list Reel to verify that every listed restaurant is returned
 
 No Redis server, Docker setup, restaurant form, user-entered area, or AI-generated Maps link is required.
 
@@ -94,7 +95,9 @@ GOOGLE_PLACES_API_KEY=...
 GOOGLE_VISION_API_KEY=...
 GOOGLE_REGION_CODE=IN
 FRAME_INTERVAL_SECONDS=5
+INTRO_OCR_SECONDS=10
 MAX_OCR_FRAMES=36
+PLACE_RESOLUTION_CONCURRENCY=5
 ANALYSIS_CONCURRENCY=1
 MAX_DAILY_JOBS_PER_USER=20
 ```
@@ -121,7 +124,7 @@ Add this Railway variable so Railpack installs FFmpeg:
 RAILPACK_DEPLOY_APT_PACKAGES=ffmpeg
 ```
 
-Use one replica and `ANALYSIS_CONCURRENCY=1` for the first beta. Redis is unnecessary because queued jobs are stored in Supabase Postgres.
+Use one replica and `ANALYSIS_CONCURRENCY=1` for the first beta. `PLACE_RESOLUTION_CONCURRENCY=5` processes long restaurant lists without dropping entries or opening every Google request at once. Redis is unnecessary because queued jobs are stored in Supabase Postgres.
 
 ## Known operational limit
 

@@ -1,6 +1,7 @@
 from app.pipeline.extraction import (
     ExtractionEnvelope,
     _normalize_evidence_references,
+    _numbered_item_count,
 )
 from app.schemas import EvidenceItem
 
@@ -67,3 +68,29 @@ def test_string_evidence_references_remain_unchanged():
     normalized = _normalize_evidence_references(response, evidence)
 
     assert normalized["restaurants"][0]["evidence_refs"] == ["ocr:5.0"]
+
+
+def test_extraction_envelope_does_not_limit_numbered_lists():
+    response = {
+        "restaurants": [
+            {"name": f"Breakfast Place {index}", "area": f"Area {index}"}
+            for index in range(1, 31)
+        ]
+    }
+
+    envelope = ExtractionEnvelope.model_validate(response)
+
+    assert len(envelope.restaurants) == 30
+
+
+def test_numbered_caption_completeness_count_detects_long_lists():
+    caption = "\n".join(
+        f"{index}. Breakfast Place {index} - Area {index}"
+        for index in range(1, 21)
+    )
+
+    count = _numbered_item_count(
+        [EvidenceItem(id="caption:0", kind="caption", text=caption)]
+    )
+
+    assert count == 20

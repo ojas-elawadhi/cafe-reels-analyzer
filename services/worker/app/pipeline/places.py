@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from difflib import SequenceMatcher
+from urllib.parse import quote
 
 import httpx
 
@@ -55,6 +56,8 @@ def score_candidate(
         score += 35 if overlap == 1 else 20 * overlap
     if hint:
         score += 25 * (len(hint & address) / len(hint))
+    evidence_sources = {reference.split(":", 1)[0] for reference in extraction.evidence_refs}
+    score += min(12, max(0, len(evidence_sources) - 1) * 6)
     if candidate.primary_type in {
         "restaurant",
         "cafe",
@@ -98,7 +101,7 @@ def resolve_candidates(
     same_name = [item for item in scored if similarities[item.place_id] >= 0.94]
     has_branch_clue = bool(extraction.area or extraction.address_hint)
     branch_ambiguous = len(same_name) > 1 and not has_branch_clue
-    enough_location = bool(extraction.area or extraction.address_hint)
+    enough_location = bool(extraction.city or extraction.area or extraction.address_hint)
     exact = (
         similarities[top.place_id] >= 0.82
         and enough_location
@@ -113,7 +116,7 @@ def resolve_candidates(
             status="exact",
             confidence=round(confidence, 2),
             exact_place=top,
-            candidates=scored[:3],
+            candidates=scored,
             reason="One Google Place ID clearly matched the name and location evidence.",
         )
     reason = (
@@ -124,9 +127,71 @@ def resolve_candidates(
     return PlaceResolution(
         status="ambiguous",
         confidence=min(0.75, max(0.2, top.score / 200)),
-        candidates=scored[:3],
+        candidates=scored,
         reason=reason,
     )
+
+
+def _candidate_from_google(item: dict) -> PlaceCandidate:
+    location = item.get("location") or {}
+    return PlaceCandidate(
+        place_id=item["id"],
+        name=(item.get("displayName") or {}).get("text", ""),
+        formatted_address=item.get("formattedAddress", ""),
+        latitude=location.get("latitude", 0),
+        longitude=location.get("longitude", 0),
+        google_maps_uri=item.get("googleMapsUri", ""),
+        primary_type=item.get("primaryType"),
+        business_status=item.get("businessStatus"),
+    )
+
+
+def search_places(
+    query: str,
+    settings: Settings,
+    *,
+    latitude: float | None = None,
+    longitude: float | None = None,
+) -> list[PlaceCandidate]:
+    body: dict[str, object] = {
+        "textQuery": query,
+        "regionCode": settings.google_region_code,
+        "languageCode": "en",
+        "pageSize": 20,
+    }
+    if latitude is not None and longitude is not None:
+        body["locationBias"] = {
+            "circle": {
+                "center": {"latitude": latitude, "longitude": longitude},
+                "radius": 50000.0,
+            }
+        }
+    with httpx.Client(timeout=30) as client:
+        response = client.post(
+            "https://places.googleapis.com/v1/places:searchText",
+            headers={
+                "X-Goog-Api-Key": settings.google_places_api_key,
+                "X-Goog-FieldMask": FIELD_MASK,
+                "Content-Type": "application/json",
+            },
+            json=body,
+        )
+        response.raise_for_status()
+    return [_candidate_from_google(item) for item in response.json().get("places", [])]
+
+
+def get_place(place_id: str, settings: Settings) -> PlaceCandidate:
+    with httpx.Client(timeout=30) as client:
+        response = client.get(
+            f"https://places.googleapis.com/v1/places/{quote(place_id, safe='')}",
+            headers={
+                "X-Goog-Api-Key": settings.google_places_api_key,
+                "X-Goog-FieldMask": FIELD_MASK.replace("places.", ""),
+                "Content-Type": "application/json",
+            },
+        )
+        response.raise_for_status()
+    return _candidate_from_google(response.json())
 
 
 def search_and_resolve(extraction: ExtractedRestaurant, settings: Settings) -> PlaceResolution:
@@ -142,35 +207,4 @@ def search_and_resolve(extraction: ExtractedRestaurant, settings: Settings) -> P
         ]
         if part
     )
-    with httpx.Client(timeout=30) as client:
-        response = client.post(
-            "https://places.googleapis.com/v1/places:searchText",
-            headers={
-                "X-Goog-Api-Key": settings.google_places_api_key,
-                "X-Goog-FieldMask": FIELD_MASK,
-                "Content-Type": "application/json",
-            },
-            json={
-                "textQuery": query,
-                "regionCode": settings.google_region_code,
-                "languageCode": "en",
-                "maxResultCount": 8,
-            },
-        )
-        response.raise_for_status()
-    candidates = []
-    for item in response.json().get("places", []):
-        location = item.get("location") or {}
-        candidates.append(
-            PlaceCandidate(
-                place_id=item["id"],
-                name=(item.get("displayName") or {}).get("text", ""),
-                formatted_address=item.get("formattedAddress", ""),
-                latitude=location.get("latitude", 0),
-                longitude=location.get("longitude", 0),
-                google_maps_uri=item.get("googleMapsUri", ""),
-                primary_type=item.get("primaryType"),
-                business_status=item.get("businessStatus"),
-            )
-        )
-    return resolve_candidates(extraction, candidates)
+    return resolve_candidates(extraction, search_places(query, settings))
