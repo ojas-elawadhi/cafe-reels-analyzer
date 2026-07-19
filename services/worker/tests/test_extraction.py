@@ -1,9 +1,10 @@
 from app.pipeline.extraction import (
     ExtractionEnvelope,
+    _merge_restaurants,
     _normalize_evidence_references,
     _numbered_item_count,
 )
-from app.schemas import EvidenceItem
+from app.schemas import EvidenceItem, ExtractedRestaurant
 
 
 def test_object_evidence_references_are_normalized_to_ids():
@@ -94,3 +95,23 @@ def test_numbered_caption_completeness_count_detects_long_lists():
     )
 
     assert count == 20
+
+
+def test_merging_sources_accepts_missing_optional_fields():
+    caption = ExtractedRestaurant(
+        name="Brown's Bakery",
+        city="Gurugram",
+        area="Sector 50",
+        address_hint="Shop B-05, Nirvana Courtyard",
+        evidence_refs=["caption:0"],
+    )
+    visual = ExtractedRestaurant(
+        name="Brown's Bakery",
+        evidence_refs=["ocr:5.0"],
+    )
+
+    merged = _merge_restaurants([caption, visual])
+
+    assert len(merged) == 1
+    assert merged[0].address_hint == "Shop B-05, Nirvana Courtyard"
+    assert merged[0].evidence_refs == ["caption:0", "ocr:5.0"]

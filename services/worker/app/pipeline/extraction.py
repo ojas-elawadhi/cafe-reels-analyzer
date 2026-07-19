@@ -29,8 +29,8 @@ provided schema."""
 MAX_EVIDENCE_BATCH_CHARS = 36000
 
 
-def _normalized_text(value: str) -> str:
-    return " ".join(re.findall(r"[a-z0-9]+", value.casefold()))
+def _normalized_text(value: str | None) -> str:
+    return " ".join(re.findall(r"[a-z0-9]+", (value or "").casefold()))
 
 
 def _resolve_evidence_reference(
