@@ -1,5 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
-import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 
 import { bodyFont, colors, displayFont } from "@/constants/app-theme";
 import type { PlaceCandidate } from "@/lib/types";
@@ -8,7 +8,6 @@ type Props = {
   position: number;
   extractedName?: string | null;
   extractedLocation?: string;
-  evidenceSources: string[];
   query: string;
   candidates: PlaceCandidate[];
   selectedPlaceId?: string;
@@ -24,11 +23,22 @@ type Props = {
   onRemove: () => void;
 };
 
+function getVisibleCandidates(candidates: PlaceCandidate[], selectedPlaceId?: string) {
+  const firstCandidates = candidates.slice(0, 3);
+  if (!selectedPlaceId || firstCandidates.some((candidate) => candidate.place_id === selectedPlaceId)) {
+    return firstCandidates;
+  }
+
+  const selectedCandidate = candidates.find((candidate) => candidate.place_id === selectedPlaceId);
+  return selectedCandidate
+    ? [...candidates.slice(0, 2), selectedCandidate]
+    : firstCandidates;
+}
+
 export function LocationReviewCard({
   position,
   extractedName,
   extractedLocation,
-  evidenceSources,
   query,
   candidates,
   selectedPlaceId,
@@ -46,6 +56,12 @@ export function LocationReviewCard({
   const title = exactPlace?.name ?? extractedName ?? "Restaurant not identified";
   const showSearch = !exactPlace || isEditing;
   const statusLabel = exactPlace && !isEditing ? "MATCHED" : isEditing ? "EDITING" : "REVIEW";
+  const visibleCandidates = getVisibleCandidates(candidates, selectedPlaceId);
+  const bestMatchPlaceId = candidates[0]?.place_id;
+
+  const openInMaps = async (url: string) => {
+    await Linking.openURL(url);
+  };
 
   return (
     <View style={styles.card}>
@@ -60,21 +76,16 @@ export function LocationReviewCard({
             <Ionicons name={exactPlace && !isEditing ? "checkmark" : "pencil"} size={12} color={colors.espresso} />
             <Text style={styles.statusText}>{statusLabel}</Text>
           </View>
-          <Pressable accessibilityLabel="Remove location" onPress={onRemove} style={styles.removeIcon}>
-            <Ionicons name="trash-outline" size={16} color={colors.error} />
+          <Pressable
+            accessibilityLabel="Remove location"
+            hitSlop={8}
+            onPress={onRemove}
+            style={styles.removeIcon}
+          >
+            <Ionicons name="trash-outline" size={15} color={colors.error} />
           </Pressable>
         </View>
       </View>
-
-      {evidenceSources.length > 0 && (
-        <View style={styles.sources}>
-          {evidenceSources.map((source) => (
-            <View key={source} style={styles.sourceChip}>
-              <Text style={styles.sourceText}>{source}</Text>
-            </View>
-          ))}
-        </View>
-      )}
 
       {!showSearch && exactPlace ? (
         <>
@@ -82,6 +93,15 @@ export function LocationReviewCard({
             <Ionicons name="location" size={18} color={colors.sage} />
             <Text style={styles.savedAddress}>{exactPlace.formatted_address}</Text>
           </View>
+          {!!exactPlace.google_maps_uri && (
+            <Pressable
+              onPress={() => openInMaps(exactPlace.google_maps_uri)}
+              style={({ pressed }) => [styles.exactMapLink, pressed && styles.pressed]}
+            >
+              <Ionicons name="navigate" size={14} color={colors.espresso} />
+              <Text style={styles.mapLinkText}>Open in Google Maps</Text>
+            </Pressable>
+          )}
           <View style={styles.matchActions}>
             <Pressable onPress={onEdit} style={({ pressed }) => [styles.editButton, pressed && styles.pressed]}>
               <Ionicons name="pencil" size={15} color={colors.espresso} />
@@ -134,29 +154,52 @@ export function LocationReviewCard({
           {candidates.length > 0 ? (
             <View style={styles.candidates}>
               <Text style={styles.label}>CHOOSE THE EXACT GOOGLE PLACE</Text>
-              {candidates.map((candidate, candidateIndex) => {
+              {visibleCandidates.map((candidate) => {
                 const selected = selectedPlaceId === candidate.place_id;
                 return (
-                  <Pressable
+                  <View
                     key={candidate.place_id}
-                    onPress={() => onSelect(candidate)}
-                    style={({ pressed }) => [
+                    style={[
                       styles.candidate,
                       selected && styles.candidateSelected,
-                      pressed && styles.pressed,
                     ]}
                   >
-                    <View style={[styles.radio, selected && styles.radioSelected]}>
-                      {selected && <View style={styles.radioDot} />}
-                    </View>
-                    <View style={styles.candidateCopy}>
-                      <View style={styles.candidateTitleRow}>
-                        <Text numberOfLines={2} style={styles.candidateName}>{candidate.name}</Text>
-                        {candidateIndex === 0 && <Text style={styles.bestMatch}>BEST MATCH</Text>}
+                    <Pressable
+                      accessibilityRole="radio"
+                      accessibilityState={{ checked: selected }}
+                      onPress={() => onSelect(candidate)}
+                      style={({ pressed }) => [styles.candidateChoice, pressed && styles.pressed]}
+                    >
+                      <View style={[styles.radio, selected && styles.radioSelected]}>
+                        {selected && <View style={styles.radioDot} />}
                       </View>
-                      <Text style={styles.candidateAddress}>{candidate.formatted_address}</Text>
-                    </View>
-                  </Pressable>
+                      <View style={styles.candidateCopy}>
+                        <View style={styles.candidateTitleRow}>
+                          <View style={styles.candidateNameRow}>
+                            <Text numberOfLines={2} style={styles.candidateName}>{candidate.name}</Text>
+                            {!!candidate.google_maps_uri && (
+                              <Pressable
+                                accessibilityLabel={`Open ${candidate.name} in Google Maps`}
+                                accessibilityRole="link"
+                                hitSlop={2}
+                                onPress={(event) => {
+                                  event.stopPropagation();
+                                  void openInMaps(candidate.google_maps_uri);
+                                }}
+                                style={({ pressed }) => [styles.candidateMapButton, pressed && styles.pressed]}
+                              >
+                                <View style={styles.candidateMapIcon}>
+                                  <Ionicons name="map" size={15} color="#4285F4" />
+                                </View>
+                              </Pressable>
+                            )}
+                          </View>
+                          {candidate.place_id === bestMatchPlaceId && <Text style={styles.bestMatch}>BEST MATCH</Text>}
+                        </View>
+                        <Text style={styles.candidateAddress}>{candidate.formatted_address}</Text>
+                      </View>
+                    </Pressable>
+                  </View>
                 );
               })}
             </View>
@@ -175,50 +218,53 @@ export function LocationReviewCard({
 }
 
 const styles = StyleSheet.create({
-  card: { backgroundColor: colors.paper, borderColor: colors.line, borderRadius: 24, borderWidth: 1, padding: 18 },
-  cardHeader: { alignItems: "flex-start", flexDirection: "row", gap: 11 },
-  number: { alignItems: "center", backgroundColor: colors.espresso, borderRadius: 16, height: 32, justifyContent: "center", width: 32 },
-  numberText: { color: colors.cream, fontFamily: bodyFont, fontSize: 12, fontWeight: "900" },
+  card: { backgroundColor: colors.paper, borderColor: colors.line, borderRadius: 18, borderWidth: 1, padding: 13 },
+  cardHeader: { alignItems: "flex-start", flexDirection: "row", gap: 9 },
+  number: { alignItems: "center", backgroundColor: colors.espresso, borderRadius: 14, height: 28, justifyContent: "center", width: 28 },
+  numberText: { color: colors.cream, fontFamily: bodyFont, fontSize: 11, fontWeight: "900" },
   headingCopy: { flex: 1 },
-  title: { color: colors.ink, fontFamily: displayFont, fontSize: 21, fontWeight: "700", lineHeight: 25 },
-  locationHint: { color: colors.muted, fontFamily: bodyFont, fontSize: 12, lineHeight: 17, marginTop: 3 },
-  headerActions: { alignItems: "flex-end", gap: 7 },
-  status: { alignItems: "center", borderRadius: 999, flexDirection: "row", gap: 4, paddingHorizontal: 8, paddingVertical: 6 },
+  title: { color: colors.ink, fontFamily: displayFont, fontSize: 18, fontWeight: "700", lineHeight: 21 },
+  locationHint: { color: colors.muted, fontFamily: bodyFont, fontSize: 10, lineHeight: 14, marginTop: 2 },
+  headerActions: { alignItems: "flex-end", gap: 5 },
+  status: { alignItems: "center", borderRadius: 10, flexDirection: "row", gap: 3, minHeight: 26, paddingHorizontal: 7, paddingVertical: 4 },
   exactStatus: { backgroundColor: "#DDE9DE" },
   reviewStatus: { backgroundColor: "#F9DFA9" },
-  statusText: { color: colors.espresso, fontFamily: bodyFont, fontSize: 8, fontWeight: "900", letterSpacing: 0.7 },
-  removeIcon: { alignItems: "center", borderColor: "#E8C5C0", borderRadius: 14, borderWidth: 1, height: 28, justifyContent: "center", width: 28 },
-  sources: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 13 },
-  sourceChip: { backgroundColor: "#EEE4D5", borderRadius: 999, paddingHorizontal: 9, paddingVertical: 5 },
-  sourceText: { color: colors.espresso, fontFamily: bodyFont, fontSize: 9, fontWeight: "800" },
-  savedPlace: { alignItems: "flex-start", borderTopColor: colors.line, borderTopWidth: 1, flexDirection: "row", gap: 8, marginTop: 15, paddingTop: 14 },
-  savedAddress: { color: colors.muted, flex: 1, fontFamily: bodyFont, fontSize: 13, lineHeight: 19 },
-  matchActions: { flexDirection: "row", gap: 8, marginTop: 13 },
-  editButton: { alignItems: "center", borderColor: colors.espresso, borderRadius: 12, borderWidth: 1, flex: 1, flexDirection: "row", gap: 7, justifyContent: "center", minHeight: 42, padding: 10 },
+  statusText: { color: colors.espresso, fontFamily: bodyFont, fontSize: 7, fontWeight: "900", letterSpacing: 0.6 },
+  removeIcon: { alignItems: "center", borderColor: "#E8C5C0", borderRadius: 12, borderWidth: 1, height: 26, justifyContent: "center", width: 26 },
+  savedPlace: { alignItems: "flex-start", borderTopColor: colors.line, borderTopWidth: 1, flexDirection: "row", gap: 7, marginTop: 10, paddingTop: 9 },
+  savedAddress: { color: colors.muted, flex: 1, fontFamily: bodyFont, fontSize: 11, lineHeight: 16 },
+  exactMapLink: { alignItems: "center", alignSelf: "flex-start", backgroundColor: colors.cream, borderColor: colors.line, borderRadius: 9, borderWidth: 1, flexDirection: "row", gap: 5, marginLeft: 24, marginTop: 5, minHeight: 40, paddingHorizontal: 9, paddingVertical: 6 },
+  matchActions: { flexDirection: "row", gap: 7, marginTop: 8 },
+  editButton: { alignItems: "center", borderColor: colors.espresso, borderRadius: 10, borderWidth: 1, flex: 1, flexDirection: "row", gap: 6, justifyContent: "center", minHeight: 40, padding: 8 },
   editButtonText: { color: colors.espresso, fontFamily: bodyFont, fontSize: 11, fontWeight: "800" },
-  removeButton: { alignItems: "center", borderColor: "#E8C5C0", borderRadius: 12, borderWidth: 1, flex: 1, flexDirection: "row", gap: 7, justifyContent: "center", minHeight: 42, padding: 10 },
+  removeButton: { alignItems: "center", borderColor: "#E8C5C0", borderRadius: 10, borderWidth: 1, flex: 1, flexDirection: "row", gap: 6, justifyContent: "center", minHeight: 40, padding: 8 },
   removeButtonText: { color: colors.error, fontFamily: bodyFont, fontSize: 11, fontWeight: "800" },
-  label: { color: colors.tomato, fontFamily: bodyFont, fontSize: 8, fontWeight: "900", letterSpacing: 1.1, marginTop: 17 },
-  input: { backgroundColor: colors.cream, borderColor: colors.line, borderRadius: 14, borderWidth: 1, color: colors.ink, fontFamily: bodyFont, fontSize: 14, marginTop: 7, minHeight: 50, paddingHorizontal: 14, paddingVertical: 12 },
-  searchActions: { flexDirection: "row", gap: 8, marginTop: 9 },
-  searchButton: { alignItems: "center", backgroundColor: colors.espresso, borderRadius: 12, flex: 1, flexDirection: "row", gap: 7, justifyContent: "center", minHeight: 44, padding: 10 },
+  label: { color: colors.tomato, fontFamily: bodyFont, fontSize: 7, fontWeight: "900", letterSpacing: 1, marginTop: 11 },
+  input: { backgroundColor: colors.cream, borderColor: colors.line, borderRadius: 11, borderWidth: 1, color: colors.ink, fontFamily: bodyFont, fontSize: 13, marginTop: 5, minHeight: 44, paddingHorizontal: 11, paddingVertical: 9 },
+  searchActions: { flexDirection: "row", gap: 7, marginTop: 7 },
+  searchButton: { alignItems: "center", backgroundColor: colors.espresso, borderRadius: 10, flex: 1, flexDirection: "row", gap: 6, justifyContent: "center", minHeight: 42, padding: 8 },
   searchButtonText: { color: colors.cream, fontFamily: bodyFont, fontSize: 12, fontWeight: "800" },
-  nearButton: { alignItems: "center", borderColor: colors.espresso, borderRadius: 12, borderWidth: 1, flex: 1, flexDirection: "row", gap: 7, justifyContent: "center", minHeight: 44, padding: 10 },
+  nearButton: { alignItems: "center", borderColor: colors.espresso, borderRadius: 10, borderWidth: 1, flex: 1, flexDirection: "row", gap: 6, justifyContent: "center", minHeight: 42, padding: 8 },
   nearButtonText: { color: colors.espresso, fontFamily: bodyFont, fontSize: 12, fontWeight: "800" },
   pressed: { opacity: 0.78 },
-  error: { color: colors.error, fontFamily: bodyFont, fontSize: 11, lineHeight: 16, marginTop: 10 },
-  candidates: { gap: 8, marginTop: 2 },
-  candidate: { alignItems: "flex-start", borderColor: colors.line, borderRadius: 15, borderWidth: 1, flexDirection: "row", gap: 10, padding: 12 },
-  candidateSelected: { backgroundColor: "#EDF3EA", borderColor: colors.sage, borderWidth: 2, padding: 11 },
-  radio: { alignItems: "center", borderColor: colors.muted, borderRadius: 10, borderWidth: 1.5, height: 20, justifyContent: "center", marginTop: 2, width: 20 },
+  error: { color: colors.error, fontFamily: bodyFont, fontSize: 10, lineHeight: 14, marginTop: 7 },
+  candidates: { gap: 6 },
+  candidate: { borderColor: colors.line, borderRadius: 12, borderWidth: 1, padding: 8 },
+  candidateSelected: { backgroundColor: "#EDF3EA", borderColor: colors.sage, borderWidth: 2, padding: 7 },
+  candidateChoice: { alignItems: "flex-start", flexDirection: "row", gap: 8, minHeight: 40, paddingVertical: 3 },
+  radio: { alignItems: "center", borderColor: colors.muted, borderRadius: 9, borderWidth: 1.5, height: 18, justifyContent: "center", marginTop: 1, width: 18 },
   radioSelected: { borderColor: colors.sage },
-  radioDot: { backgroundColor: colors.sage, borderRadius: 5, height: 10, width: 10 },
+  radioDot: { backgroundColor: colors.sage, borderRadius: 4, height: 8, width: 8 },
   candidateCopy: { flex: 1 },
-  candidateTitleRow: { alignItems: "flex-start", flexDirection: "row", gap: 7, justifyContent: "space-between" },
-  candidateName: { color: colors.ink, flex: 1, fontFamily: bodyFont, fontSize: 13, fontWeight: "800", lineHeight: 18 },
-  bestMatch: { color: colors.tomato, fontFamily: bodyFont, fontSize: 7, fontWeight: "900", letterSpacing: 0.6, marginTop: 2 },
-  candidateAddress: { color: colors.muted, fontFamily: bodyFont, fontSize: 11, lineHeight: 16, marginTop: 3 },
-  empty: { color: colors.muted, fontFamily: bodyFont, fontSize: 11, fontStyle: "italic", lineHeight: 16, marginTop: 12 },
-  cancelEdit: { alignItems: "center", marginTop: 13, padding: 8 },
+  candidateTitleRow: { alignItems: "center", flexDirection: "row", gap: 6, justifyContent: "space-between" },
+  candidateNameRow: { alignItems: "center", flex: 1, flexDirection: "row", gap: 4 },
+  candidateName: { color: colors.ink, flexShrink: 1, fontFamily: bodyFont, fontSize: 12, fontWeight: "800", lineHeight: 16 },
+  bestMatch: { color: colors.tomato, fontFamily: bodyFont, fontSize: 6, fontWeight: "900", letterSpacing: 0.55, marginTop: 1 },
+  candidateAddress: { color: colors.muted, fontFamily: bodyFont, fontSize: 10, lineHeight: 14, marginTop: 2 },
+  candidateMapButton: { alignItems: "center", height: 40, justifyContent: "center", width: 40 },
+  candidateMapIcon: { alignItems: "center", backgroundColor: "#EAF2FF", borderColor: "#C9DCF8", borderRadius: 9, borderWidth: 1, height: 28, justifyContent: "center", width: 28 },
+  mapLinkText: { color: colors.espresso, fontFamily: bodyFont, fontSize: 9, fontWeight: "800" },
+  empty: { color: colors.muted, fontFamily: bodyFont, fontSize: 10, fontStyle: "italic", lineHeight: 14, marginTop: 8 },
+  cancelEdit: { alignItems: "center", marginTop: 7, minHeight: 40, padding: 8 },
   cancelEditText: { color: colors.muted, fontFamily: bodyFont, fontSize: 11, fontWeight: "800", textDecorationLine: "underline" },
 });

@@ -140,7 +140,6 @@ class Analyzer:
                     warnings.append("No usable caption, speech, or frame text was found.")
                 if not restaurants:
                     warnings.append("The evidence did not identify a restaurant.")
-                    unresolved_count = 1
                 result = AnalysisResult(
                     source=ReelSource(
                         url=job.reel_url,

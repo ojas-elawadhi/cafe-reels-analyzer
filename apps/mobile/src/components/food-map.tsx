@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Platform, StyleSheet, View } from "react-native";
+import { Platform, StyleSheet } from "react-native";
 import MapView, { Marker, PROVIDER_GOOGLE } from "react-native-maps";
 
-import { colors, shadow } from "@/constants/app-theme";
+import { colors } from "@/constants/app-theme";
 import type { SavedPlace } from "@/lib/types";
 
 type Props = {
@@ -10,6 +10,7 @@ type Props = {
   selectedId?: string;
   onSelect: (place: SavedPlace) => void;
   showUserLocation?: boolean;
+  fullscreen?: boolean;
 };
 
 const fallbackCenter = { latitude: 19.076, longitude: 72.8777 };
@@ -24,7 +25,7 @@ function hasValidCoordinate(place: SavedPlace) {
     && (place.latitude !== 0 || place.longitude !== 0);
 }
 
-export function FoodMap({ places, selectedId, onSelect, showUserLocation }: Props) {
+export function FoodMap({ places, selectedId, onSelect, showUserLocation, fullscreen = false }: Props) {
   const mapRef = useRef<MapView>(null);
   const [mapReady, setMapReady] = useState(false);
   const mappablePlaces = useMemo(() => places.filter(hasValidCoordinate), [places]);
@@ -46,12 +47,14 @@ export function FoodMap({ places, selectedId, onSelect, showUserLocation }: Prop
       }
       mapRef.current?.fitToCoordinates(coordinates, {
         animated: true,
-        edgePadding: { top: 210, right: 44, bottom: 230, left: 44 },
+        edgePadding: fullscreen
+          ? { top: 72, right: 32, bottom: 72, left: 32 }
+          : { top: 210, right: 44, bottom: 196, left: 44 },
       });
     });
 
     return () => cancelAnimationFrame(frame);
-  }, [mapReady, mappablePlaces]);
+  }, [fullscreen, mapReady, mappablePlaces]);
 
   return (
     <MapView
@@ -65,29 +68,16 @@ export function FoodMap({ places, selectedId, onSelect, showUserLocation }: Prop
       toolbarEnabled={false}
     >
       {mappablePlaces.map((place) => (
-        <Marker key={place.google_place_id} coordinate={{ latitude: place.latitude, longitude: place.longitude }} onPress={() => onSelect(place)}>
-          <View style={[styles.marker, selectedId === place.id && styles.markerSelected]}>
-            <View style={styles.dot} />
-          </View>
-        </Marker>
+        <Marker
+          accessibilityLabel={`${place.name} map marker`}
+          key={place.id}
+          coordinate={{ latitude: place.latitude, longitude: place.longitude }}
+          onPress={() => onSelect(place)}
+          pinColor={selectedId === place.id ? colors.tomato : colors.espresso}
+          tracksViewChanges={false}
+          zIndex={selectedId === place.id ? 2 : 1}
+        />
       ))}
     </MapView>
   );
 }
-
-const styles = StyleSheet.create({
-  marker: {
-    ...shadow,
-    alignItems: "center",
-    backgroundColor: colors.espresso,
-    borderColor: colors.paper,
-    borderRadius: 18,
-    borderWidth: 3,
-    height: 36,
-    justifyContent: "center",
-    transform: [{ rotate: "45deg" }],
-    width: 36,
-  },
-  markerSelected: { backgroundColor: colors.tomato, transform: [{ rotate: "45deg" }, { scale: 1.18 }] },
-  dot: { backgroundColor: colors.saffron, borderRadius: 5, height: 10, width: 10 },
-});

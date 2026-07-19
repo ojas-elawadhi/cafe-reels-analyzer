@@ -1,8 +1,9 @@
 import { Ionicons } from "@expo/vector-icons";
 import * as Location from "expo-location";
 import { useRouter } from "expo-router";
+import { StatusBar } from "expo-status-bar";
 import { useMemo, useState } from "react";
-import { Alert, FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Alert, FlatList, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { FoodMap } from "@/components/food-map";
@@ -30,6 +31,7 @@ export default function FoodMapScreen() {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("All");
   const [selected, setSelected] = useState<string>();
+  const [fullscreen, setFullscreen] = useState(false);
   const [locationEnabled, setLocationEnabled] = useState(false);
   const [userLocation, setUserLocation] = useState<{ latitude: number; longitude: number }>();
 
@@ -65,16 +67,21 @@ export default function FoodMapScreen() {
     <View style={styles.screen}>
       <FoodMap places={visiblePlaces} selectedId={selected} onSelect={selectPlace} showUserLocation={locationEnabled} />
       <SafeAreaView pointerEvents="box-none" style={styles.overlay}>
-        <View style={styles.headerRow}>
-          <View>
-            <Text style={styles.eyebrow}>YOUR PERSONAL</Text>
-            <Text style={styles.title}>Food map</Text>
-          </View>
-          <View style={styles.headerActions}>
-            {isDemoMode && <View style={styles.demoBadge}><Text style={styles.demoText}>DEMO</Text></View>}
-            <Pressable accessibilityLabel="Refresh places" onPress={() => refetch()} style={styles.circleButton}>
-              <Ionicons name={isLoading ? "hourglass" : "refresh"} size={20} color={colors.espresso} />
-            </Pressable>
+        <View style={styles.headerPanel}>
+          <View style={styles.headerRow}>
+            <View>
+              <Text style={styles.eyebrow}>YOUR PERSONAL</Text>
+              <Text style={styles.title}>Food map</Text>
+            </View>
+            <View style={styles.headerActions}>
+              {isDemoMode && <View style={styles.demoBadge}><Text style={styles.demoText}>DEMO</Text></View>}
+              <Pressable accessibilityLabel="Refresh places" onPress={() => refetch()} style={styles.circleButton}>
+                <Ionicons name={isLoading ? "hourglass" : "refresh"} size={18} color={colors.espresso} />
+              </Pressable>
+              <Pressable accessibilityLabel="View map full screen" onPress={() => setFullscreen(true)} style={[styles.circleButton, styles.expandButton]}>
+                <Ionicons name="expand-outline" size={19} color={colors.paper} />
+              </Pressable>
+            </View>
           </View>
         </View>
 
@@ -84,7 +91,12 @@ export default function FoodMapScreen() {
           <Pressable onPress={locateMe}><Ionicons name="locate" size={20} color={colors.tomato} /></Pressable>
         </View>
 
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filters}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          style={styles.filterRail}
+          contentContainerStyle={styles.filters}
+        >
           {filters.map((item) => (
             <Pressable key={item} onPress={() => setFilter(item)} style={[styles.filter, filter === item && styles.filterActive]}>
               <Text style={[styles.filterText, filter === item && styles.filterTextActive]}>{item}</Text>
@@ -99,6 +111,7 @@ export default function FoodMapScreen() {
             data={visiblePlaces}
             keyExtractor={(item) => item.id}
             showsHorizontalScrollIndicator={false}
+            style={styles.cardRail}
             contentContainerStyle={styles.cards}
             renderItem={({ item }) => <PlaceCard place={item} onPress={() => openPlace(item)} />}
             onViewableItemsChanged={({ viewableItems }) => viewableItems[0]?.item && setSelected((viewableItems[0].item as SavedPlace).id)}
@@ -108,6 +121,35 @@ export default function FoodMapScreen() {
           <View style={styles.empty}><Text style={styles.emptyTitle}>No exact pins here yet</Text><Text style={styles.emptyBody}>Share a public food reel from Instagram and it will appear after one exact place is verified.</Text></View>
         )}
       </SafeAreaView>
+
+      <Modal
+        animationType="fade"
+        navigationBarTranslucent
+        onRequestClose={() => setFullscreen(false)}
+        presentationStyle="fullScreen"
+        statusBarTranslucent
+        visible={fullscreen}
+      >
+        <View style={styles.fullscreenMap}>
+          <StatusBar animated hidden />
+          <FoodMap
+            fullscreen
+            places={visiblePlaces}
+            selectedId={selected}
+            onSelect={selectPlace}
+            showUserLocation={locationEnabled}
+          />
+          <SafeAreaView pointerEvents="box-none" style={styles.fullscreenControls}>
+            <Pressable
+              accessibilityLabel="Exit full-screen map"
+              onPress={() => setFullscreen(false)}
+              style={styles.contractButton}
+            >
+              <Ionicons name="contract-outline" size={21} color={colors.paper} />
+            </Pressable>
+          </SafeAreaView>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -115,23 +157,30 @@ export default function FoodMapScreen() {
 const styles = StyleSheet.create({
   screen: { backgroundColor: colors.cream, flex: 1 },
   overlay: { flex: 1, paddingTop: 4 },
-  headerRow: { alignItems: "center", flexDirection: "row", justifyContent: "space-between", paddingHorizontal: 18 },
+  headerPanel: { ...shadow, backgroundColor: "rgba(255,249,239,0.95)", borderColor: colors.line, borderRadius: 20, borderWidth: 1, marginHorizontal: 18, paddingHorizontal: 13, paddingVertical: 10 },
+  headerRow: { alignItems: "center", flexDirection: "row", justifyContent: "space-between" },
   eyebrow: { color: colors.tomato, fontFamily: bodyFont, fontSize: 10, fontWeight: "900", letterSpacing: 1.8 },
-  title: { color: colors.ink, fontFamily: displayFont, fontSize: 38, fontWeight: "700", lineHeight: 43 },
+  title: { color: colors.ink, fontFamily: displayFont, fontSize: 32, fontWeight: "700", lineHeight: 35 },
   headerActions: { alignItems: "center", flexDirection: "row", gap: 8 },
   demoBadge: { backgroundColor: colors.saffron, borderRadius: 999, paddingHorizontal: 9, paddingVertical: 5 },
   demoText: { color: colors.espresso, fontFamily: bodyFont, fontSize: 9, fontWeight: "900", letterSpacing: 1 },
-  circleButton: { ...shadow, alignItems: "center", backgroundColor: colors.paper, borderRadius: 23, height: 46, justifyContent: "center", width: 46 },
-  searchBox: { ...shadow, alignItems: "center", backgroundColor: colors.paper, borderColor: colors.line, borderRadius: 18, borderWidth: 1, flexDirection: "row", gap: 10, marginHorizontal: 18, marginTop: 13, paddingHorizontal: 14 },
-  searchInput: { color: colors.ink, flex: 1, fontFamily: bodyFont, fontSize: 14, height: 52 },
-  filters: { gap: 8, paddingHorizontal: 18, paddingVertical: 11 },
-  filter: { backgroundColor: "rgba(255,249,239,0.92)", borderColor: colors.line, borderRadius: 999, borderWidth: 1, paddingHorizontal: 13, paddingVertical: 8 },
+  circleButton: { alignItems: "center", backgroundColor: colors.paper, borderColor: colors.line, borderRadius: 20, borderWidth: 1, height: 40, justifyContent: "center", width: 40 },
+  expandButton: { backgroundColor: colors.espresso, borderColor: colors.espresso },
+  searchBox: { ...shadow, alignItems: "center", backgroundColor: colors.paper, borderColor: colors.line, borderRadius: 18, borderWidth: 1, flexDirection: "row", gap: 10, marginHorizontal: 18, marginTop: 10, paddingHorizontal: 14 },
+  searchInput: { color: colors.ink, flex: 1, fontFamily: bodyFont, fontSize: 14, height: 50 },
+  filterRail: { flexGrow: 0, height: 44 },
+  filters: { alignItems: "center", gap: 8, height: 44, paddingHorizontal: 18 },
+  filter: { alignItems: "center", backgroundColor: "rgba(255,249,239,0.94)", borderColor: colors.line, borderRadius: 18, borderWidth: 1, height: 36, justifyContent: "center", paddingHorizontal: 14 },
   filterActive: { backgroundColor: colors.espresso, borderColor: colors.espresso },
   filterText: { color: colors.espresso, fontFamily: bodyFont, fontSize: 12, fontWeight: "700" },
   filterTextActive: { color: colors.cream },
   spacer: { flex: 1 },
-  cards: { gap: 12, paddingBottom: 12, paddingHorizontal: 18 },
+  cardRail: { flexGrow: 0, height: 166 },
+  cards: { alignItems: "flex-start", gap: 10, paddingBottom: 12, paddingHorizontal: 18 },
   empty: { ...shadow, backgroundColor: colors.paper, borderRadius: 22, margin: 18, padding: 20 },
   emptyTitle: { color: colors.ink, fontFamily: displayFont, fontSize: 23, fontWeight: "700" },
   emptyBody: { color: colors.muted, fontFamily: bodyFont, fontSize: 13, lineHeight: 19, marginTop: 6 },
+  fullscreenMap: { backgroundColor: colors.cream, flex: 1 },
+  fullscreenControls: { alignItems: "flex-end", bottom: 0, left: 0, paddingHorizontal: 16, paddingTop: 12, position: "absolute", right: 0, top: 0 },
+  contractButton: { ...shadow, alignItems: "center", backgroundColor: colors.espresso, borderColor: colors.paper, borderRadius: 23, borderWidth: 2, height: 46, justifyContent: "center", width: 46 },
 });

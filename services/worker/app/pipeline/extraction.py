@@ -26,7 +26,8 @@ branch, area, dish, price, or address. A creator handle is not automatically a r
 Extract every restaurant or branch mentioned; never return only the first item or summarize a
 numbered list. If one list item explicitly names multiple areas or branches, return one restaurant
 entry per named area or branch. Keep evidence_refs so every important claim is traceable. If a
-branch is not identified, retain only known city/area clues and do not guess. Every evidence_refs
+restaurant name is not identified, do not return an entry for location clues alone. Never use
+"Restaurant not identified", "Unknown", or similar placeholder text as a name. Every evidence_refs
 value must be an array of the supplied evidence ID strings, for example ["caption:0", "audio:2",
 "ocr:10.0"]. Never put objects or evidence text inside evidence_refs. Return JSON matching the
 provided schema."""
@@ -40,18 +41,31 @@ branch exactly once. Combine complementary city, area, address, dish, cuisine, o
 and evidence-reference details from all sources. Prefer spellings supported by clearer or multiple
 sources, but never invent missing facts. Do not merge candidates when they explicitly identify
 different areas, addresses, or branches, even when the chain name is the same. Preserve every real
-restaurant or branch mentioned in a numbered list. Every evidence_refs value must contain only
-supplied evidence ID strings and should be the union of the evidence supporting the consolidated
-claim. Candidate source labels are context, not evidence IDs. Return JSON matching the provided
-schema."""
+restaurant or branch mentioned in a numbered list. Omit any candidate whose restaurant name is
+still missing; an area or address by itself is not a restaurant. Every evidence_refs value must
+contain only supplied evidence ID strings and should be the union of the evidence supporting the
+consolidated claim. Candidate source labels are context, not evidence IDs. Return JSON matching
+the provided schema."""
 
 MAX_EVIDENCE_BATCH_CHARS = 36000
 MAX_CONSOLIDATION_EVIDENCE_CHARS_PER_SOURCE = 12000
 MAX_CONSOLIDATION_EVIDENCE_ITEM_CHARS = 2000
+UNIDENTIFIED_RESTAURANT_NAMES = {
+    "not identified",
+    "restaurant not identified",
+    "restaurant unknown",
+    "unknown",
+    "unknown restaurant",
+}
 
 
 def _normalized_text(value: str | None) -> str:
     return " ".join(re.findall(r"[a-z0-9]+", (value or "").casefold()))
+
+
+def _has_identified_restaurant_name(value: str | None) -> bool:
+    normalized = _normalized_text(value)
+    return bool(normalized and normalized not in UNIDENTIFIED_RESTAURANT_NAMES)
 
 
 def _provider_status_code(error: BaseException | None) -> int | None:
@@ -548,6 +562,8 @@ def extract_restaurants(
     valid_references = {item.id for item in evidence}
     sanitized: list[ExtractedRestaurant] = []
     for restaurant in _merge_restaurants(consolidated):
+        if not _has_identified_restaurant_name(restaurant.name):
+            continue
         dishes = [
             dish.model_copy(
                 update={

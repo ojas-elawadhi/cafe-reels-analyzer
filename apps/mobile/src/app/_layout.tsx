@@ -6,7 +6,6 @@ import { StyleSheet, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
-import { ShareListener } from "@/components/share-listener";
 import { colors } from "@/constants/app-theme";
 
 export default function RootLayout() {
@@ -17,7 +16,6 @@ export default function RootLayout() {
         <QueryClientProvider client={queryClient}>
           <View style={styles.fill}>
             <StatusBar style="dark" />
-            <ShareListener />
             <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.cream } }} />
           </View>
         </QueryClientProvider>

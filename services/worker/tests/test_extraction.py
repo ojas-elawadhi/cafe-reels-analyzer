@@ -311,6 +311,43 @@ def test_extract_restaurants_runs_final_consolidation_before_sanitizing(monkeypa
     assert restaurants[0].area == "Kamala Nagar"
 
 
+def test_extract_restaurants_drops_entries_without_an_identified_name(monkeypatch):
+    evidence = [EvidenceItem(id="ocr:5.0", kind="ocr", text="Connaught Place")]
+    candidates = [
+        ExtractedRestaurant(area="Connaught Place", evidence_refs=["ocr:5.0"]),
+        ExtractedRestaurant(
+            name="Restaurant not identified",
+            area="Connaught Place",
+            evidence_refs=["ocr:5.0"],
+        ),
+        ExtractedRestaurant(
+            name="Indian Coffee House",
+            area="Connaught Place",
+            evidence_refs=["ocr:5.0"],
+        ),
+    ]
+
+    monkeypatch.setattr(extraction_pipeline, "Groq", lambda api_key: object())
+    monkeypatch.setattr(
+        extraction_pipeline,
+        "_extract_batch",
+        lambda batch, client, settings, key_label: candidates,
+    )
+    monkeypatch.setattr(
+        extraction_pipeline,
+        "_consolidate_extractions",
+        lambda items, all_evidence, client, settings, key_label: [
+            restaurant for _, restaurant in items
+        ],
+    )
+
+    restaurants = extraction_pipeline.extract_restaurants(
+        evidence, Settings(groq_api_key="test")
+    )
+
+    assert [restaurant.name for restaurant in restaurants] == ["Indian Coffee House"]
+
+
 def test_single_source_candidate_skips_unnecessary_final_ai_call():
     candidate = ExtractedRestaurant(
         name="Ramyun Pop",
