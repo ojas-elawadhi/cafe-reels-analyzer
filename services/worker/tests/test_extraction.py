@@ -1,10 +1,16 @@
+import json
+from types import SimpleNamespace
+
+from app.pipeline import extraction as extraction_pipeline
 from app.pipeline.extraction import (
     ExtractionEnvelope,
+    _consolidate_extractions,
     _merge_restaurants,
     _normalize_evidence_references,
     _numbered_item_count,
 )
 from app.schemas import EvidenceItem, ExtractedRestaurant
+from app.settings import Settings
 
 
 def test_object_evidence_references_are_normalized_to_ids():
@@ -115,3 +121,189 @@ def test_merging_sources_accepts_missing_optional_fields():
     assert len(merged) == 1
     assert merged[0].address_hint == "Shop B-05, Nirvana Courtyard"
     assert merged[0].evidence_refs == ["caption:0", "ocr:5.0"]
+
+
+def test_merge_restaurants_handles_minor_name_and_area_spelling_variants():
+    caption = ExtractedRestaurant(
+        name="Wendy's",
+        city="Delhi",
+        area="Kamala Nagar",
+        evidence_refs=["caption:0"],
+    )
+    audio = ExtractedRestaurant(
+        name="Wendys",
+        city="New Delhi",
+        area="Kamla Nagar",
+        evidence_refs=["audio:0"],
+    )
+
+    merged = _merge_restaurants([caption, audio])
+
+    assert len(merged) == 1
+    assert merged[0].name == "Wendy's"
+    assert merged[0].area == "Kamala Nagar"
+    assert merged[0].evidence_refs == ["caption:0", "audio:0"]
+
+
+def test_merge_restaurants_keeps_conflicting_branches_separate():
+    first = ExtractedRestaurant(
+        name="Wendy's",
+        city="Delhi",
+        area="Sector 50",
+        address_hint="Shop 5, Central Plaza",
+    )
+    second = ExtractedRestaurant(
+        name="Wendys",
+        city="Delhi",
+        area="Sector 51",
+        address_hint="Shop 6, North Plaza",
+    )
+
+    merged = _merge_restaurants([first, second])
+
+    assert len(merged) == 2
+
+
+def test_final_consolidation_receives_all_sources_and_spelling_variants():
+    evidence = [
+        EvidenceItem(
+            id="caption:0",
+            kind="caption",
+            text="Wendy's, Kamala Nagar, Delhi",
+        ),
+        EvidenceItem(
+            id="audio:0",
+            kind="audio",
+            text="We are at Wendys in Kamla Nagar.",
+            timestamp_seconds=2,
+        ),
+        EvidenceItem(
+            id="ocr:5.0",
+            kind="ocr",
+            text="WENDY'S KAMALA NAGAR",
+            timestamp_seconds=5,
+        ),
+    ]
+    candidates = [
+        (
+            "caption",
+            ExtractedRestaurant(
+                name="Wendy's",
+                city="Delhi",
+                area="Kamala Nagar",
+                evidence_refs=["caption:0"],
+            ),
+        ),
+        (
+            "audio",
+            ExtractedRestaurant(
+                name="Wendys",
+                area="Kamla Nagar",
+                evidence_refs=["audio:0"],
+            ),
+        ),
+        (
+            "ocr",
+            ExtractedRestaurant(
+                name="WENDY'S",
+                area="Kamala Nagar",
+                evidence_refs=["ocr:5.0"],
+            ),
+        ),
+    ]
+
+    class FakeCompletions:
+        def __init__(self):
+            self.requests = []
+
+        def create(self, **request):
+            self.requests.append(request)
+            content = json.dumps(
+                {
+                    "restaurants": [
+                        {
+                            "name": "Wendy's",
+                            "city": "Delhi",
+                            "area": "Kamala Nagar",
+                            "evidence_refs": ["caption:0", "audio:0", "ocr:5.0"],
+                        }
+                    ]
+                }
+            )
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content=content))]
+            )
+
+    completions = FakeCompletions()
+    client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+
+    restaurants = _consolidate_extractions(
+        candidates,
+        evidence,
+        client,
+        Settings(groq_api_key="test"),
+    )
+
+    assert len(restaurants) == 1
+    assert restaurants[0].name == "Wendy's"
+    assert restaurants[0].area == "Kamala Nagar"
+    assert restaurants[0].evidence_refs == ["caption:0", "audio:0", "ocr:5.0"]
+    request = completions.requests[0]
+    assert "return that restaurant\nbranch exactly once" in request["messages"][0]["content"]
+    payload = json.loads(request["messages"][1]["content"])
+    assert {item["source"] for item in payload["candidate_extractions"]} == {
+        "caption",
+        "audio",
+        "ocr",
+    }
+    assert {item["id"] for item in payload["supporting_evidence"]} == {
+        "caption:0",
+        "audio:0",
+        "ocr:5.0",
+    }
+
+
+def test_extract_restaurants_runs_final_consolidation_before_sanitizing(monkeypatch):
+    evidence = [
+        EvidenceItem(id="caption:0", kind="caption", text="Wendy's Kamala Nagar"),
+        EvidenceItem(id="audio:0", kind="audio", text="Wendys Kamla Nagar"),
+        EvidenceItem(id="ocr:5.0", kind="ocr", text="WENDY'S KAMALA NAGAR"),
+    ]
+    by_source = {
+        "caption": ExtractedRestaurant(name="Wendy's", evidence_refs=["caption:0"]),
+        "audio": ExtractedRestaurant(name="Wendys", evidence_refs=["audio:0"]),
+        "ocr": ExtractedRestaurant(name="WENDY'S", evidence_refs=["ocr:5.0"]),
+    }
+    captured = {}
+
+    monkeypatch.setattr(extraction_pipeline, "Groq", lambda api_key: object())
+    monkeypatch.setattr(
+        extraction_pipeline,
+        "_extract_batch",
+        lambda batch, client, settings: [by_source[batch[0].kind]],
+    )
+
+    def consolidate(candidates, all_evidence, client, settings):
+        captured["candidates"] = candidates
+        captured["evidence"] = all_evidence
+        return [
+            ExtractedRestaurant(
+                name="Wendy's",
+                city="Delhi",
+                area="Kamala Nagar",
+                evidence_refs=["caption:0", "audio:0", "ocr:5.0"],
+            )
+        ]
+
+    monkeypatch.setattr(extraction_pipeline, "_consolidate_extractions", consolidate)
+
+    restaurants = extraction_pipeline.extract_restaurants(evidence, Settings(groq_api_key="test"))
+
+    assert [source for source, _ in captured["candidates"]] == [
+        "caption",
+        "audio",
+        "ocr",
+    ]
+    assert captured["evidence"] == evidence
+    assert len(restaurants) == 1
+    assert restaurants[0].area == "Kamala Nagar"

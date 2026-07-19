@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from difflib import SequenceMatcher
 from typing import Any
 
 from groq import Groq
@@ -26,7 +27,23 @@ value must be an array of the supplied evidence ID strings, for example ["captio
 "ocr:10.0"]. Never put objects or evidence text inside evidence_refs. Return JSON matching the
 provided schema."""
 
+CONSOLIDATION_PROMPT = """You consolidate restaurant candidates independently extracted from the
+caption, audio transcript, and OCR of one Instagram food reel. Return the definitive restaurant
+array for the reel. The same real restaurant branch may appear more than once with punctuation,
+spacing, transcription, or OCR spelling differences, such as "Wendy's" versus "Wendys" or
+"Kamala Nagar" versus "Kamla Nagar". Merge those compatible variants and return that restaurant
+branch exactly once. Combine complementary city, area, address, dish, cuisine, occasion, handle,
+and evidence-reference details from all sources. Prefer spellings supported by clearer or multiple
+sources, but never invent missing facts. Do not merge candidates when they explicitly identify
+different areas, addresses, or branches, even when the chain name is the same. Preserve every real
+restaurant or branch mentioned in a numbered list. Every evidence_refs value must contain only
+supplied evidence ID strings and should be the union of the evidence supporting the consolidated
+claim. Candidate source labels are context, not evidence IDs. Return JSON matching the provided
+schema."""
+
 MAX_EVIDENCE_BATCH_CHARS = 36000
+MAX_CONSOLIDATION_EVIDENCE_CHARS_PER_SOURCE = 12000
+MAX_CONSOLIDATION_EVIDENCE_ITEM_CHARS = 2000
 
 
 def _normalized_text(value: str | None) -> str:
@@ -181,6 +198,32 @@ def _prefer_specific(left: str | None, right: str | None) -> str | None:
     return right if len(_normalized_text(right)) > len(_normalized_text(left)) else left
 
 
+def _same_name_variant(left: str | None, right: str | None) -> bool:
+    normalized_left = _normalized_text(left)
+    normalized_right = _normalized_text(right)
+    if not normalized_left or not normalized_right:
+        return False
+    if normalized_left == normalized_right:
+        return True
+    return SequenceMatcher(None, normalized_left, normalized_right).ratio() >= 0.92
+
+
+def _compatible_location_variant(
+    left: str | None, right: str | None, *, allow_fuzzy: bool
+) -> bool:
+    normalized_left = _normalized_text(left)
+    normalized_right = _normalized_text(right)
+    if not normalized_left or not normalized_right:
+        return True
+    if normalized_left == normalized_right:
+        return True
+    left_tokens = set(normalized_left.split())
+    right_tokens = set(normalized_right.split())
+    if left_tokens <= right_tokens or right_tokens <= left_tokens:
+        return True
+    return allow_fuzzy and SequenceMatcher(None, normalized_left, normalized_right).ratio() >= 0.93
+
+
 def _merge_dishes(left: list[Dish], right: list[Dish]) -> list[Dish]:
     merged = list(left)
     for incoming in right:
@@ -213,18 +256,16 @@ def _same_restaurant(left: ExtractedRestaurant, right: ExtractedRestaurant) -> b
     right_handle = _normalized_text(right.instagram_handle)
     same_identity = bool(left_handle and left_handle == right_handle)
     if not same_identity:
-        left_name = _normalized_text(left.name)
-        right_name = _normalized_text(right.name)
-        same_identity = bool(left_name and left_name == right_name)
+        same_identity = _same_name_variant(left.name, right.name)
     if not same_identity:
         return False
-    left_area = _normalized_text(left.area)
-    right_area = _normalized_text(right.area)
-    if left_area and right_area and left_area != right_area:
+    if not _compatible_location_variant(left.area, right.area, allow_fuzzy=True):
         return False
-    left_city = _normalized_text(left.city)
-    right_city = _normalized_text(right.city)
-    return not (left_city and right_city and left_city != right_city)
+    if not _compatible_location_variant(left.city, right.city, allow_fuzzy=True):
+        return False
+    return _compatible_location_variant(
+        left.address_hint, right.address_hint, allow_fuzzy=False
+    )
 
 
 def merge_restaurant(
@@ -265,23 +306,23 @@ def _merge_restaurants(
     return merged
 
 
-def _extract_batch(
-    evidence: list[EvidenceItem], client: Groq, settings: Settings
+def _request_restaurant_array(
+    *,
+    client: Groq,
+    settings: Settings,
+    system_prompt: str,
+    payload: str,
+    evidence: list[EvidenceItem],
+    minimum_items: int = 0,
+    failure_message: str,
 ) -> list[ExtractedRestaurant]:
-    payload = "\n\n".join(f"[{item.id} | {item.kind}]\n{item.text}" for item in evidence)
-    expected_items = _numbered_item_count(evidence)
-    if expected_items:
-        payload += (
-            f"\n\nCompleteness check: this evidence contains at least {expected_items} "
-            "numbered list items. Return a restaurant entry for every restaurant item."
-        )
     schema = ExtractionEnvelope.model_json_schema()
-    system_prompt = f"{SYSTEM_PROMPT}\n\nOUTPUT JSON SCHEMA:\n{json.dumps(schema)}"
+    prompt_with_schema = f"{system_prompt}\n\nOUTPUT JSON SCHEMA:\n{json.dumps(schema)}"
     base_request: dict[str, Any] = {
         "model": settings.groq_extraction_model,
         "temperature": 0,
         "messages": [
-            {"role": "system", "content": system_prompt},
+            {"role": "system", "content": prompt_with_schema},
             {"role": "user", "content": payload},
         ],
     }
@@ -307,16 +348,107 @@ def _extract_batch(
             content = response.choices[0].message.content or '{"restaurants": []}'
             decoded = _normalize_evidence_references(_decode_json(content), evidence)
             restaurants = ExtractionEnvelope.model_validate(decoded).restaurants
-            if expected_items and len(restaurants) < expected_items:
+            if minimum_items and len(restaurants) < minimum_items:
                 raise ValueError(
-                    f"Extractor returned {len(restaurants)} of {expected_items} numbered items."
+                    f"Extractor returned {len(restaurants)} of at least {minimum_items} items."
                 )
             return restaurants
         except Exception as exc:
             last_error = exc
-    raise RuntimeError(
-        "The restaurant extractor could not produce valid structured data after retrying."
-    ) from last_error
+    raise RuntimeError(failure_message) from last_error
+
+
+def _extract_batch(
+    evidence: list[EvidenceItem], client: Groq, settings: Settings
+) -> list[ExtractedRestaurant]:
+    payload = "\n\n".join(f"[{item.id} | {item.kind}]\n{item.text}" for item in evidence)
+    expected_items = _numbered_item_count(evidence)
+    if expected_items:
+        payload += (
+            f"\n\nCompleteness check: this evidence contains at least {expected_items} "
+            "numbered list items. Return a restaurant entry for every restaurant item."
+        )
+    return _request_restaurant_array(
+        client=client,
+        settings=settings,
+        system_prompt=SYSTEM_PROMPT,
+        payload=payload,
+        evidence=evidence,
+        minimum_items=expected_items,
+        failure_message=(
+            "The restaurant extractor could not produce valid structured data after retrying."
+        ),
+    )
+
+
+def _supporting_evidence_for_consolidation(
+    candidates: list[tuple[str, ExtractedRestaurant]], evidence: list[EvidenceItem]
+) -> list[dict[str, Any]]:
+    referenced_ids = {
+        reference
+        for _, restaurant in candidates
+        for reference in (
+            restaurant.evidence_refs
+            + [reference for dish in restaurant.dishes for reference in dish.evidence_refs]
+        )
+    }
+    ordered = sorted(evidence, key=lambda item: item.id not in referenced_ids)
+    remaining = {
+        kind: MAX_CONSOLIDATION_EVIDENCE_CHARS_PER_SOURCE for kind in ("caption", "audio", "ocr")
+    }
+    output: list[dict[str, Any]] = []
+    for item in ordered:
+        available = remaining[item.kind]
+        if available <= 0:
+            continue
+        text = item.text[: min(MAX_CONSOLIDATION_EVIDENCE_ITEM_CHARS, available)]
+        if not text:
+            continue
+        output.append(
+            {
+                "id": item.id,
+                "kind": item.kind,
+                "text": text,
+                "timestamp_seconds": item.timestamp_seconds,
+            }
+        )
+        remaining[item.kind] -= len(text)
+    return output
+
+
+def _consolidate_extractions(
+    candidates: list[tuple[str, ExtractedRestaurant]],
+    evidence: list[EvidenceItem],
+    client: Groq,
+    settings: Settings,
+) -> list[ExtractedRestaurant]:
+    if not candidates:
+        return []
+    payload = json.dumps(
+        {
+            "candidate_extractions": [
+                {
+                    "source": source,
+                    "restaurant": restaurant.model_dump(mode="json"),
+                }
+                for source, restaurant in candidates
+            ],
+            "supporting_evidence": _supporting_evidence_for_consolidation(candidates, evidence),
+        },
+        ensure_ascii=False,
+    )
+    return _request_restaurant_array(
+        client=client,
+        settings=settings,
+        system_prompt=CONSOLIDATION_PROMPT,
+        payload=payload,
+        evidence=evidence,
+        minimum_items=1,
+        failure_message=(
+            "The final cross-source restaurant consolidation could not produce valid "
+            "structured data after retrying."
+        ),
+    )
 
 
 def extract_restaurants(
@@ -325,11 +457,14 @@ def extract_restaurants(
     if not evidence:
         return []
     client = Groq(api_key=settings.groq_api_key)
-    extracted: list[ExtractedRestaurant] = []
+    source_candidates: list[tuple[str, ExtractedRestaurant]] = []
     errors: list[Exception] = []
     for batch in _evidence_batches(evidence):
         try:
-            extracted.extend(_extract_batch(batch, client, settings))
+            source_candidates.extend(
+                (batch[0].kind, restaurant)
+                for restaurant in _extract_batch(batch, client, settings)
+            )
         except Exception as exc:
             errors.append(exc)
     if errors:
@@ -337,9 +472,10 @@ def extract_restaurants(
             "One evidence source could not be extracted completely after retrying."
         ) from errors[0]
 
+    consolidated = _consolidate_extractions(source_candidates, evidence, client, settings)
     valid_references = {item.id for item in evidence}
     sanitized: list[ExtractedRestaurant] = []
-    for restaurant in _merge_restaurants(extracted):
+    for restaurant in _merge_restaurants(consolidated):
         dishes = [
             dish.model_copy(
                 update={
