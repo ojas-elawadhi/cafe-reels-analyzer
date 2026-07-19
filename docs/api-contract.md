@@ -9,11 +9,18 @@ All `/v1` endpoints accept the user's Supabase access token as `Authorization: B
 - `POST /v1/jobs/{job_id}/restaurants/{restaurant_index}/place-search`
 - `POST /v1/jobs/{job_id}/confirm`
 - `GET /v1/places`
+- `GET /v1/provider-usage`
 - `GET /health`
 
 Job states are `queued`, `processing`, `needs_review`, `completed`, and `failed`. The app polls while a job is active.
 Users may submit additional Reels while another job is queued or processing. Every accepted job is
 added to the durable `reel_analysis` queue and is processed according to worker concurrency.
+
+`GET /v1/provider-usage` reports process-lifetime request, token, and audio-duration counters for
+each configured Groq key label (`groq-1`, `groq-2`, and so on). Keys are assigned round-robin per
+analysis job, and a job uses the same key for transcription and extraction. Labels never expose
+the key value. These counters reset when the worker restarts and do not represent additional
+quota: Groq keys in one organization share the same organization-level rate limits.
 
 There is no application-level cap on the number of restaurants extracted from a Reel. Numbered
 lists and explicitly named branches are returned as separate restaurant entries. Google Place

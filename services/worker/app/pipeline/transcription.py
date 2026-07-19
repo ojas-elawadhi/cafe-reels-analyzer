@@ -4,21 +4,37 @@ from pathlib import Path
 
 from groq import Groq
 
+from app.groq_usage import record_audio_usage, record_groq_failure
 from app.schemas import EvidenceItem
-from app.settings import Settings
+from app.settings import GroqCredential, Settings
 
 
-def transcribe(audio_path: Path | None, settings: Settings) -> list[EvidenceItem]:
+def transcribe(
+    audio_path: Path | None,
+    settings: Settings,
+    credential: GroqCredential | None = None,
+) -> list[EvidenceItem]:
     if audio_path is None:
         return []
-    client = Groq(api_key=settings.groq_api_key)
-    with audio_path.open("rb") as audio:
-        result = client.audio.transcriptions.create(
-            file=(audio_path.name, audio.read()),
-            model=settings.groq_transcription_model,
-            response_format="verbose_json",
-            temperature=0,
+    active_credential = credential or settings.next_groq_credential()
+    client = Groq(api_key=active_credential.api_key)
+    try:
+        with audio_path.open("rb") as audio:
+            result = client.audio.transcriptions.create(
+                file=(audio_path.name, audio.read()),
+                model=settings.groq_transcription_model,
+                response_format="verbose_json",
+                temperature=0,
+            )
+    except Exception as exc:
+        status_code = getattr(exc, "status_code", None)
+        record_groq_failure(
+            active_credential.label,
+            "audio-transcription",
+            status_code if isinstance(status_code, int) else None,
         )
+        raise
+    record_audio_usage(active_credential.label, "audio-transcription", result)
     segments = getattr(result, "segments", None) or []
     evidence: list[EvidenceItem] = []
     for index, segment in enumerate(segments):

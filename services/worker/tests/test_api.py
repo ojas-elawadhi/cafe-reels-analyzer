@@ -17,7 +17,7 @@ from app.store import Store
 
 
 @pytest.fixture(autouse=True)
-def use_demo_settings(monkeypatch):
+def use_demo_settings(monkeypatch) -> Settings:
     """Keep API tests independent from credentials in the developer's .env file."""
     settings = Settings(
         supabase_url="",
@@ -28,6 +28,7 @@ def use_demo_settings(monkeypatch):
     )
     monkeypatch.setattr("app.main.get_settings", lambda: settings)
     monkeypatch.setattr("app.main.settings", settings)
+    return settings
 
 
 @pytest.mark.asyncio
@@ -103,6 +104,21 @@ def test_demo_jobs_are_queued_without_persisting_fake_places():
         assert [item["status"] for item in jobs] == ["needs_review", "needs_review"]
         assert all(item["result"]["exact_place_count"] == 0 for item in jobs)
         assert client.get("/v1/places").json() == []
+
+
+def test_provider_usage_does_not_expose_api_keys(use_demo_settings):
+    use_demo_settings.groq_api_keys = "secret-first-key,secret-second-key"
+    with TestClient(app) as client:
+        response = client.get("/v1/provider-usage")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["scope"] == "current_worker_process"
+    assert payload["groq_quota_scope"] == "organization"
+    assert payload["configured_keys"] == 2
+    assert [item["label"] for item in payload["keys"]] == ["groq-1", "groq-2"]
+    assert "secret-first-key" not in str(payload)
+    assert "secret-second-key" not in str(payload)
 
 
 def test_ambiguous_place_can_be_searched_confirmed_and_saved(monkeypatch):

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import tempfile
 from pathlib import Path
 
@@ -20,6 +21,8 @@ from app.schemas import (
 )
 from app.settings import Settings
 from app.store import Store
+
+logger = logging.getLogger(__name__)
 
 
 class Analyzer:
@@ -52,6 +55,12 @@ class Analyzer:
                 await self.store.save_result(job, build_demo_result(job.reel_url))
                 return
 
+            groq_credential = self.settings.next_groq_credential()
+            logger.info(
+                "Assigned Groq credential key=%s job_id=%s",
+                groq_credential.label,
+                job.id,
+            )
             with tempfile.TemporaryDirectory(prefix="cafe-reel-") as temporary:
                 workdir = Path(temporary)
                 await self._progress(job.id, 8, "Downloading public reel")
@@ -71,14 +80,18 @@ class Analyzer:
 
                 await self._progress(job.id, 44, "Transcribing speech and reading frame text")
                 audio_evidence, ocr_evidence = await asyncio.gather(
-                    asyncio.to_thread(transcribe, audio_path, self.settings),
+                    asyncio.to_thread(
+                        transcribe, audio_path, self.settings, groq_credential
+                    ),
                     asyncio.to_thread(read_frames, frames, self.settings),
                 )
                 evidence.extend(audio_evidence)
                 evidence.extend(ocr_evidence)
 
                 await self._progress(job.id, 68, "Extracting restaurant facts")
-                extractions = await asyncio.to_thread(extract_restaurants, evidence, self.settings)
+                extractions = await asyncio.to_thread(
+                    extract_restaurants, evidence, self.settings, groq_credential
+                )
 
                 await self._progress(job.id, 84, "Resolving exact Google Place IDs")
                 place_semaphore = asyncio.Semaphore(

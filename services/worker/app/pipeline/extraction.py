@@ -9,8 +9,9 @@ from typing import Any
 from groq import APIError, Groq
 from pydantic import BaseModel, Field
 
+from app.groq_usage import record_chat_usage, record_groq_failure
 from app.schemas import Dish, EvidenceItem, ExtractedRestaurant
-from app.settings import Settings
+from app.settings import GroqCredential, Settings
 
 logger = logging.getLogger(__name__)
 
@@ -326,6 +327,8 @@ def _request_restaurant_array(
     system_prompt: str,
     payload: str,
     evidence: list[EvidenceItem],
+    key_label: str,
+    operation: str,
     minimum_items: int = 0,
     failure_message: str,
 ) -> list[ExtractedRestaurant]:
@@ -357,8 +360,11 @@ def _request_restaurant_array(
         request = dict(base_request)
         if response_format is not None:
             request["response_format"] = response_format
+        response_received = False
         try:
             response = client.chat.completions.create(**request)
+            response_received = True
+            record_chat_usage(key_label, operation, response)
             content = response.choices[0].message.content or '{"restaurants": []}'
             decoded = _normalize_evidence_references(_decode_json(content), evidence)
             restaurants = ExtractionEnvelope.model_validate(decoded).restaurants
@@ -370,6 +376,8 @@ def _request_restaurant_array(
         except Exception as exc:
             last_error = exc
             status_code = _provider_status_code(exc)
+            if not response_received:
+                record_groq_failure(key_label, operation, status_code)
             format_name = response_format and response_format.get("type") or "none"
             attempt_errors.append(
                 f"attempt={attempt} format={format_name} "
@@ -383,7 +391,10 @@ def _request_restaurant_array(
 
 
 def _extract_batch(
-    evidence: list[EvidenceItem], client: Groq, settings: Settings
+    evidence: list[EvidenceItem],
+    client: Groq,
+    settings: Settings,
+    key_label: str = "groq-1",
 ) -> list[ExtractedRestaurant]:
     payload = "\n\n".join(f"[{item.id} | {item.kind}]\n{item.text}" for item in evidence)
     expected_items = _numbered_item_count(evidence)
@@ -398,6 +409,8 @@ def _extract_batch(
         system_prompt=SYSTEM_PROMPT,
         payload=payload,
         evidence=evidence,
+        key_label=key_label,
+        operation=f"{evidence[0].kind}-extraction",
         minimum_items=expected_items,
         failure_message=(
             "The restaurant extractor could not produce valid structured data after retrying."
@@ -445,6 +458,7 @@ def _consolidate_extractions(
     evidence: list[EvidenceItem],
     client: Groq,
     settings: Settings,
+    key_label: str = "groq-1",
 ) -> list[ExtractedRestaurant]:
     if not candidates:
         return []
@@ -469,6 +483,8 @@ def _consolidate_extractions(
         system_prompt=CONSOLIDATION_PROMPT,
         payload=payload,
         evidence=evidence,
+        key_label=key_label,
+        operation="cross-source-consolidation",
         minimum_items=1,
         failure_message=(
             "The final cross-source restaurant consolidation could not produce valid "
@@ -478,18 +494,23 @@ def _consolidate_extractions(
 
 
 def extract_restaurants(
-    evidence: list[EvidenceItem], settings: Settings
+    evidence: list[EvidenceItem],
+    settings: Settings,
+    credential: GroqCredential | None = None,
 ) -> list[ExtractedRestaurant]:
     if not evidence:
         return []
-    client = Groq(api_key=settings.groq_api_key)
+    active_credential = credential or settings.next_groq_credential()
+    client = Groq(api_key=active_credential.api_key)
     source_candidates: list[tuple[str, ExtractedRestaurant]] = []
     errors: list[Exception] = []
     for batch in _evidence_batches(evidence):
         try:
             source_candidates.extend(
                 (batch[0].kind, restaurant)
-                for restaurant in _extract_batch(batch, client, settings)
+                for restaurant in _extract_batch(
+                    batch, client, settings, active_credential.label
+                )
             )
         except Exception as exc:
             errors.append(exc)
@@ -510,7 +531,13 @@ def extract_restaurants(
         )
 
     try:
-        consolidated = _consolidate_extractions(source_candidates, evidence, client, settings)
+        consolidated = _consolidate_extractions(
+            source_candidates,
+            evidence,
+            client,
+            settings,
+            active_credential.label,
+        )
     except Exception:
         logger.exception(
             "Final cross-source consolidation failed; using deterministic candidate merging."

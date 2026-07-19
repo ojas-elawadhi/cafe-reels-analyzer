@@ -1,7 +1,15 @@
+from dataclasses import dataclass
 from functools import lru_cache
+from threading import Lock
 
-from pydantic import Field
+from pydantic import Field, PrivateAttr
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+@dataclass(frozen=True)
+class GroqCredential:
+    label: str
+    api_key: str
 
 
 class Settings(BaseSettings):
@@ -16,6 +24,7 @@ class Settings(BaseSettings):
     supabase_service_role_key: str = ""
 
     groq_api_key: str = ""
+    groq_api_keys: str = ""
     groq_transcription_model: str = "whisper-large-v3-turbo"
     groq_extraction_model: str = "openai/gpt-oss-20b"
 
@@ -34,13 +43,42 @@ class Settings(BaseSettings):
     analysis_concurrency: int = Field(default=1, ge=1, le=4)
     max_daily_jobs_per_user: int = Field(default=20, ge=1, le=500)
 
+    _groq_key_index: int = PrivateAttr(default=0)
+    _groq_key_lock: Lock = PrivateAttr(default_factory=Lock)
+
     @property
     def supabase_configured(self) -> bool:
         return bool(self.supabase_url and self.supabase_service_role_key)
 
     @property
     def live_providers_configured(self) -> bool:
-        return bool(self.groq_api_key and self.google_places_api_key and self.google_vision_api_key)
+        return bool(
+            self.groq_credentials
+            and self.google_places_api_key
+            and self.google_vision_api_key
+        )
+
+    @property
+    def groq_credentials(self) -> list[GroqCredential]:
+        raw_keys = self.groq_api_keys if self.groq_api_keys.strip() else self.groq_api_key
+        keys: list[str] = []
+        for candidate in raw_keys.split(","):
+            key = candidate.strip()
+            if key and key not in keys:
+                keys.append(key)
+        return [
+            GroqCredential(label=f"groq-{index}", api_key=key)
+            for index, key in enumerate(keys, start=1)
+        ]
+
+    def next_groq_credential(self) -> GroqCredential:
+        credentials = self.groq_credentials
+        if not credentials:
+            return GroqCredential(label="groq-1", api_key="")
+        with self._groq_key_lock:
+            credential = credentials[self._groq_key_index % len(credentials)]
+            self._groq_key_index += 1
+        return credential
 
     @property
     def origin_list(self) -> list[str]:

@@ -10,6 +10,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.analyzer import worker_loop
+from app.groq_usage import groq_usage_snapshot
 from app.pipeline.instagram import normalize_reel_url
 from app.pipeline.places import get_place, score_candidate, search_places
 from app.schemas import (
@@ -76,6 +77,21 @@ async def health(request: Request) -> dict[str, object]:
         "environment": config.app_env,
         "supabase": config.supabase_configured,
         "liveProviders": config.live_providers_configured,
+    }
+
+
+@app.get("/v1/provider-usage")
+async def provider_usage(
+    request: Request,
+    _user_id: str = Depends(current_user),
+) -> dict[str, object]:
+    config: Settings = request.app.state.settings
+    labels = [credential.label for credential in config.groq_credentials]
+    return {
+        "scope": "current_worker_process",
+        "groq_quota_scope": "organization",
+        "configured_keys": len(labels),
+        "keys": groq_usage_snapshot(labels),
     }
 
 

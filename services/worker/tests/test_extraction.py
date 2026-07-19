@@ -282,10 +282,10 @@ def test_extract_restaurants_runs_final_consolidation_before_sanitizing(monkeypa
     monkeypatch.setattr(
         extraction_pipeline,
         "_extract_batch",
-        lambda batch, client, settings: [by_source[batch[0].kind]],
+        lambda batch, client, settings, key_label: [by_source[batch[0].kind]],
     )
 
-    def consolidate(candidates, all_evidence, client, settings):
+    def consolidate(candidates, all_evidence, client, settings, key_label):
         captured["candidates"] = candidates
         captured["evidence"] = all_evidence
         return [
@@ -369,7 +369,7 @@ def test_final_consolidation_failure_uses_deterministic_source_merge(monkeypatch
     monkeypatch.setattr(
         extraction_pipeline,
         "_extract_batch",
-        lambda batch, client, settings: [by_source[batch[0].kind]],
+        lambda batch, client, settings, key_label: [by_source[batch[0].kind]],
     )
 
     def fail_consolidation(*args, **kwargs):
@@ -402,7 +402,7 @@ def test_successful_caption_is_kept_when_another_source_extraction_fails(monkeyp
 
     monkeypatch.setattr(extraction_pipeline, "Groq", lambda api_key: object())
 
-    def extract_batch(batch, client, settings):
+    def extract_batch(batch, client, settings, key_label):
         if batch[0].kind == "audio":
             raise RuntimeError("audio extraction unavailable")
         return [candidate]
@@ -424,7 +424,9 @@ def test_rate_limit_is_reported_when_no_source_can_be_extracted(monkeypatch):
     monkeypatch.setattr(
         extraction_pipeline,
         "_extract_batch",
-        lambda batch, client, settings: (_ for _ in ()).throw(ProviderRateLimit()),
+        lambda batch, client, settings, key_label: (
+            _ for _ in ()
+        ).throw(ProviderRateLimit()),
     )
 
     with pytest.raises(RuntimeError, match="reached its rate limit"):
